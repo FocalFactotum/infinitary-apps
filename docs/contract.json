@@ -19842,6 +19842,12 @@
                         "disableBuiltInBrowserEngine": {
                           "type": "boolean"
                         },
+                        "disableBrowserDownloads": {
+                          "type": "boolean"
+                        },
+                        "disableBrowserHttpOverride": {
+                          "type": "boolean"
+                        },
                         "allowedApprovalModes": {
                           "maxItems": 256,
                           "type": "array",
@@ -19851,6 +19857,30 @@
                           }
                         },
                         "allowRemoteAccess": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "browserAllowedUrls": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "browserBlockedUrls": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "browserRequestHeaders": {
                           "maxItems": 256,
                           "type": "array",
                           "items": {
@@ -20006,6 +20036,12 @@
                         "disableBuiltInBrowserEngine": {
                           "type": "boolean"
                         },
+                        "disableBrowserDownloads": {
+                          "type": "boolean"
+                        },
+                        "disableBrowserHttpOverride": {
+                          "type": "boolean"
+                        },
                         "allowedApprovalModes": {
                           "maxItems": 256,
                           "type": "array",
@@ -20015,6 +20051,30 @@
                           }
                         },
                         "allowRemoteAccess": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "browserAllowedUrls": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "browserBlockedUrls": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "browserRequestHeaders": {
                           "maxItems": 256,
                           "type": "array",
                           "items": {
@@ -20194,6 +20254,14 @@
                     "default": false,
                     "type": "boolean"
                   },
+                  "disableBrowserDownloads": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "disableBrowserHttpOverride": {
+                    "default": false,
+                    "type": "boolean"
+                  },
                   "allowedApprovalModes": {
                     "default": null,
                     "anyOf": [
@@ -20223,6 +20291,37 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "browserAllowedUrls": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 2048
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "browserBlockedUrls": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
+                  },
+                  "browserRequestHeaders": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
                   },
                   "autoReview": {
                     "default": {
@@ -83043,6 +83142,14 @@
                       "insecure"
                     ]
                   },
+                  "policyBlocked": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "httpLocked": {
+                    "type": "boolean",
+                    "const": true
+                  },
                   "session": {
                     "type": "string"
                   },
@@ -90461,6 +90568,12 @@
                     "disableBuiltInBrowserEngine": {
                       "type": "boolean"
                     },
+                    "disableBrowserDownloads": {
+                      "type": "boolean"
+                    },
+                    "disableBrowserHttpOverride": {
+                      "type": "boolean"
+                    },
                     "allowedApprovalModes": {
                       "maxItems": 256,
                       "type": "array",
@@ -90470,6 +90583,30 @@
                       }
                     },
                     "allowRemoteAccess": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserAllowedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserBlockedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserRequestHeaders": {
                       "maxItems": 256,
                       "type": "array",
                       "items": {
@@ -90626,6 +90763,12 @@
                     "disableBuiltInBrowserEngine": {
                       "type": "boolean"
                     },
+                    "disableBrowserDownloads": {
+                      "type": "boolean"
+                    },
+                    "disableBrowserHttpOverride": {
+                      "type": "boolean"
+                    },
                     "allowedApprovalModes": {
                       "maxItems": 256,
                       "type": "array",
@@ -90635,6 +90778,30 @@
                       }
                     },
                     "allowRemoteAccess": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserAllowedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserBlockedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserRequestHeaders": {
                       "maxItems": 256,
                       "type": "array",
                       "items": {
@@ -90815,6 +90982,14 @@
                 "default": false,
                 "type": "boolean"
               },
+              "disableBrowserDownloads": {
+                "default": false,
+                "type": "boolean"
+              },
+              "disableBrowserHttpOverride": {
+                "default": false,
+                "type": "boolean"
+              },
               "allowedApprovalModes": {
                 "default": null,
                 "anyOf": [
@@ -90844,6 +91019,37 @@
                     "type": "null"
                   }
                 ]
+              },
+              "browserAllowedUrls": {
+                "default": null,
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "browserBlockedUrls": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
+              },
+              "browserRequestHeaders": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
               },
               "autoReview": {
                 "default": {
@@ -90929,8 +91135,13 @@
               "disableClaudePluginSkills",
               "disableRepositorySkills",
               "disableBuiltInBrowserEngine",
+              "disableBrowserDownloads",
+              "disableBrowserHttpOverride",
               "allowedApprovalModes",
               "allowRemoteAccess",
+              "browserAllowedUrls",
+              "browserBlockedUrls",
+              "browserRequestHeaders",
               "autoReview",
               "updateChannel",
               "runbooks"
@@ -149023,6 +149234,14 @@
                               "insecure"
                             ]
                           },
+                          "policyBlocked": {
+                            "type": "boolean",
+                            "const": true
+                          },
+                          "httpLocked": {
+                            "type": "boolean",
+                            "const": true
+                          },
                           "session": {
                             "type": "string"
                           },
@@ -169807,6 +170026,12 @@
                     "disableBuiltInBrowserEngine": {
                       "type": "boolean"
                     },
+                    "disableBrowserDownloads": {
+                      "type": "boolean"
+                    },
+                    "disableBrowserHttpOverride": {
+                      "type": "boolean"
+                    },
                     "allowedApprovalModes": {
                       "maxItems": 256,
                       "type": "array",
@@ -169816,6 +170041,30 @@
                       }
                     },
                     "allowRemoteAccess": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserAllowedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserBlockedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserRequestHeaders": {
                       "maxItems": 256,
                       "type": "array",
                       "items": {
@@ -169972,6 +170221,12 @@
                     "disableBuiltInBrowserEngine": {
                       "type": "boolean"
                     },
+                    "disableBrowserDownloads": {
+                      "type": "boolean"
+                    },
+                    "disableBrowserHttpOverride": {
+                      "type": "boolean"
+                    },
                     "allowedApprovalModes": {
                       "maxItems": 256,
                       "type": "array",
@@ -169981,6 +170236,30 @@
                       }
                     },
                     "allowRemoteAccess": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserAllowedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserBlockedUrls": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "browserRequestHeaders": {
                       "maxItems": 256,
                       "type": "array",
                       "items": {
@@ -170161,6 +170440,14 @@
                 "default": false,
                 "type": "boolean"
               },
+              "disableBrowserDownloads": {
+                "default": false,
+                "type": "boolean"
+              },
+              "disableBrowserHttpOverride": {
+                "default": false,
+                "type": "boolean"
+              },
               "allowedApprovalModes": {
                 "default": null,
                 "anyOf": [
@@ -170190,6 +170477,37 @@
                     "type": "null"
                   }
                 ]
+              },
+              "browserAllowedUrls": {
+                "default": null,
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "browserBlockedUrls": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
+              },
+              "browserRequestHeaders": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
               },
               "autoReview": {
                 "default": {
@@ -170275,8 +170593,13 @@
               "disableClaudePluginSkills",
               "disableRepositorySkills",
               "disableBuiltInBrowserEngine",
+              "disableBrowserDownloads",
+              "disableBrowserHttpOverride",
               "allowedApprovalModes",
               "allowRemoteAccess",
+              "browserAllowedUrls",
+              "browserBlockedUrls",
+              "browserRequestHeaders",
               "autoReview",
               "updateChannel",
               "runbooks"
@@ -184804,6 +185127,14 @@
                               "private",
                               "insecure"
                             ]
+                          },
+                          "policyBlocked": {
+                            "type": "boolean",
+                            "const": true
+                          },
+                          "httpLocked": {
+                            "type": "boolean",
+                            "const": true
                           },
                           "session": {
                             "type": "string"
