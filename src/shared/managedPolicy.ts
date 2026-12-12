@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { headerRuleItemSchema } from "./browserRules";
+import { headerRuleItemSchema, headerRuleUnread } from "./browserRules";
 import * as m from "./i18n/messages.generated";
 import {
   type RemoteKind,
@@ -44,8 +44,17 @@ import { parseUrlFilter } from "./urlFilters";
 export type PolicyKeyRule =
   | { readonly kind: "switch" }
   | {
-      readonly kind: "allow" | "block" | "records" | "locks";
+      readonly kind: "allow" | "block" | "locks";
       readonly item: z.ZodType<string>;
+    }
+  | {
+      readonly kind: "records";
+      readonly item: z.ZodType<string>;
+      /**
+       * A record's parts this version does not read, each listed, and the
+       * record without them, or undefined when nothing it names is left.
+       */
+      readonly unread?: (item: string) => { readonly item?: string; readonly parts: string[] };
     }
   | {
       readonly kind: "lists";
@@ -82,7 +91,7 @@ export const POLICY_KEY_RULES = {
   allowRemoteAccess: { kind: "allow", item: remoteKindSchema },
   browserAllowedUrls: { kind: "allow", item: urlFilterItem },
   browserBlockedUrls: { kind: "block", item: urlFilterItem },
-  browserRequestHeaders: { kind: "records", item: headerRuleItemSchema },
+  browserRequestHeaders: { kind: "records", item: headerRuleItemSchema, unread: headerRuleUnread },
   autoReview: {
     kind: "lists",
     lists: ["environment", "allow", "soft_deny", "hard_deny"],

@@ -13,7 +13,7 @@ source:
   "#the-reviewers-rules":
     "e5a1fb566fedc593"
   "#limit-what-the-crews-browser-opens":
-    "a11604c833048e96"
+    "e6b37caaa06030bd"
   "#keep-sign-ins-to-your-organizations-accounts":
     "e0c30b9396bd948f"
   "#download-the-samples":
@@ -198,6 +198,8 @@ description: 給管理員看的。透過 Mac 設定描述檔、Windows 群組原
 和 Chrome 的清單一樣，清單判斷的是瀏覽器開啟的頁面和框架：頁面從被封鎖的網址載入的圖片或指令碼仍會載入。
 多個位置都設定了封鎖清單時，其中任何一個列出的每個網址都會被封鎖。
 多個位置都設定了允許清單時，只有每個位置都列出的網址仍然允許，所以請在每個位置寫相同的項目。
+允許清單也會讓瀏覽器打不開這台電腦自己的頁面，例如開發伺服器或任務提供的預覽；列出 `localhost` 和 `127.0.0.1` 即可保留它們。
+Chrome 常被設定為 `URLBlocklist` 為 `*`、例外寫在 `URLAllowlist` 中；而這裡封鎖清單列出的網址一律保持封鎖，所以請只把這些例外寫在 `browserAllowedUrls` 中，不要把 `*` 寫進 `browserBlockedUrls`。
 無法讀取的位置會關閉船員的瀏覽器。
 
 ### 讓登入只限於你組織的帳號 {#keep-sign-ins-to-your-organizations-accounts}
