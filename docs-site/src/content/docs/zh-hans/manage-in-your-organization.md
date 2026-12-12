@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -109,6 +111,28 @@ description: 面向管理员。通过 Mac 配置描述文件、Windows 组策略
 在终端中，`work allow --update` 只允许这一次更新。
 电脑等待期间，另一台设备上的任务会显示“**正在等待许可**”，并写明那台电脑。
 选择“**暂不**”后，Infinitary 自动安排的任务会换到另一台电脑，你放到那台电脑上的任务会在待办列表中等待，直到你开始它。
+
+## 只允许从你选定的地方添加操作手册和面板 {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources` 列出大副可以从中添加操作手册或面板的唯一地方。
+每个条目是一行文本：
+
+| 条目 | 允许什么 |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | 该文件夹及其中的一切，比较时跟随每个链接。 |
+| `git:github.com/your-company` | 该主机上该路径下的 Git 地址，通过 https 或 ssh。 |
+| `npm:@your-company` | 该作用域中的 npm 包，或名称完全一致的一个包，从 npm 自己的注册表获取。 |
+| `npm:@your-company https://npm.example.com/` | 同上，但从你自己的注册表获取，不受这个人 npm 设置的影响。 |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+空列表不允许任何地方，无法读取的地方也不允许任何地方。
+当多个地方设置了这个列表时，来源必须在每一个里都匹配一个条目。
+Infinitary 在获取任何内容之前检查来源，并在这个人按下“**添加**”时再检查一次。
+以前从列表之外的地方添加的操作手册或面板会停止工作，设置中会显示“**已被你的组织阻止**”和“**移除**”。
+内置操作手册照常工作，这个人自己做的操作手册和面板也是。
 
 ## 下载示例 {#download-the-samples}
 
@@ -235,6 +259,7 @@ printf '{"policy":"%s","signature":"%s"}' "$(base64 < policy.json | tr -d '\n')"
 - 诊断关闭后，它在设置 → “**通用**”中的那一行会显示“**关闭**”以及设置它的位置，取代开关。
 - 用量报告关闭后，它在设置 → “**智能**”中的那一行同样显示“**关闭**”，对于已保存的连接只提供“**移除**”。
 - 需要许可时，它的那一行会写明这条规则，并列出每个仍然有效的许可，旁边有“**结束全部许可**”。
+- 限制了添加的操作手册和面板时，“**操作手册和面板的来源**”这一行会列出你的条目，每个被阻止的会在设置 → “**操作手册**”中，或在设置 → “**通用**”的“**你的面板**”下显示“**已被你的组织阻止**”。
 
 “通用”的其余内容请参阅[设置](/zh-hans/settings/#general)，每个部分发送什么请参阅[哪些内容会离开你的电脑](/zh-hans/what-leaves-your-computer/)。
 

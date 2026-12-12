@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -109,6 +111,28 @@ Uma atualização pergunta toda vez, nomeando a versão que está ali e a versã
 Num terminal, `work allow --update` permite só essa atualização.
 Enquanto um computador espera, a tarefa do outro dispositivo mostra **Aguardando permissão em** esse computador.
 Depois de **Agora não**, uma tarefa que o Infinitary posicionou sozinho vai para outro computador, e uma tarefa que você pôs nesse computador espera no Backlog até você iniciá-la.
+
+## Permita manuais e painéis só dos lugares que você escolher {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources` lista os únicos lugares de onde o imediato pode adicionar um manual ou painel.
+Cada entrada é uma linha de texto:
+
+| Entrada | O que permite |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | Essa pasta e tudo dentro dela, seguindo cada link. |
+| `git:github.com/your-company` | Endereços Git nesse host sob esse caminho, por https ou ssh. |
+| `npm:@your-company` | Pacotes npm nesse escopo, ou um pacote pelo nome exato, do registro do próprio npm. |
+| `npm:@your-company https://npm.example.com/` | O mesmo, do seu próprio registro, não importa o que digam os ajustes de npm da pessoa. |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+Uma lista vazia não permite nenhum lugar, e um lugar que não pode ser lido também não permite nenhum.
+Quando vários lugares definem a lista, uma origem precisa corresponder a uma entrada em cada um.
+O Infinitary confere a origem antes de baixar qualquer coisa, e de novo quando a pessoa toca em **Adicionar**.
+Um manual ou painel adicionado antes de um lugar que a lista deixa de fora para de funcionar, e os Ajustes o mostram como **Bloqueado pela sua organização** com **Remover**.
+Os manuais incluídos continuam funcionando, assim como os manuais e painéis que a pessoa cria.
 
 ## Baixe os exemplos {#download-the-samples}
 
@@ -235,6 +259,7 @@ Um lugar que não pode ser lido, e chaves ou valores que esta versão não conhe
 - Com o Diagnóstico desativado, a linha dele em Ajustes → **Geral** mostra **Desativado**, com o lugar que o define, no lugar do interruptor.
 - Com os relatórios de uso desativados, a linha deles em Ajustes → **Inteligência** mostra **Desativado** do mesmo jeito, e oferece só **Remover** para uma conexão já salva.
 - Com uma permissão exigida, a linha dela nomeia a regra, e cada permissão em vigor aparece listada com **Encerrar todas as permissões** ao lado.
+- Com manuais e painéis adicionados limitados, a linha **De onde vêm manuais e painéis** lista suas entradas, e cada um bloqueado mostra **Bloqueado pela sua organização**, em Ajustes → **Manuais** ou em **Seus painéis** em Ajustes → **Geral**.
 
 Veja [Ajustes](/pt-br/settings/#general) para o resto de Geral, e [O que sai do seu computador](/pt-br/what-leaves-your-computer/) para o que cada parte envia.
 

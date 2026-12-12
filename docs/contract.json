@@ -19837,6 +19837,14 @@
                             "maxLength": 2048
                           }
                         },
+                        "allowedInstallSources": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
                         "autoReview": {
                           "type": "object",
                           "properties": {
@@ -19994,6 +20002,14 @@
                           }
                         },
                         "allowRemoteAccess": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 2048
+                          }
+                        },
+                        "allowedInstallSources": {
                           "maxItems": 256,
                           "type": "array",
                           "items": {
@@ -20189,6 +20205,21 @@
                     ]
                   },
                   "allowRemoteAccess": {
+                    "default": null,
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 2048
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "allowedInstallSources": {
                     "default": null,
                     "anyOf": [
                       {
@@ -90345,6 +90376,14 @@
                         "maxLength": 2048
                       }
                     },
+                    "allowedInstallSources": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
                     "autoReview": {
                       "type": "object",
                       "properties": {
@@ -90503,6 +90542,14 @@
                       }
                     },
                     "allowRemoteAccess": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "allowedInstallSources": {
                       "maxItems": 256,
                       "type": "array",
                       "items": {
@@ -90713,6 +90760,21 @@
                   }
                 ]
               },
+              "allowedInstallSources": {
+                "default": null,
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "autoReview": {
                 "default": {
                   "environment": [],
@@ -90799,6 +90861,7 @@
               "disableBuiltInBrowserEngine",
               "allowedApprovalModes",
               "allowRemoteAccess",
+              "allowedInstallSources",
               "autoReview",
               "updateChannel",
               "runbooks"
@@ -112465,6 +112528,10 @@
               "type": "boolean",
               "const": true
             },
+            "policyBlocked": {
+              "type": "boolean",
+              "const": true
+            },
             "policyLocked": {
               "type": "boolean",
               "const": true
@@ -112556,6 +112623,10 @@
               "type": "boolean",
               "const": true
             },
+            "policyBlocked": {
+              "type": "boolean",
+              "const": true
+            },
             "policyLocked": {
               "type": "boolean",
               "const": true
@@ -112640,6 +112711,98 @@
               "type": "string"
             },
             "policyOff": {
+              "type": "boolean",
+              "const": true
+            },
+            "policyBlocked": {
+              "type": "boolean",
+              "const": true
+            },
+            "policyLocked": {
+              "type": "boolean",
+              "const": true
+            },
+            "policyReplacedBy": {
+              "type": "string"
+            },
+            "panels": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "title"
+                ]
+              }
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "enabled"
+          ]
+        }
+      }
+    },
+    "inf:settings:runbooks:remove": {
+      "effect": "change",
+      "reach": "views",
+      "request": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          }
+        ],
+        "items": false,
+        "minItems": 1,
+        "maxItems": 1
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "builtin",
+                "installed",
+                "personal"
+              ]
+            },
+            "error": {
+              "type": "string"
+            },
+            "policyOff": {
+              "type": "boolean",
+              "const": true
+            },
+            "policyBlocked": {
               "type": "boolean",
               "const": true
             },
@@ -130773,6 +130936,10 @@
             "sharedData": {
               "type": "boolean",
               "const": true
+            },
+            "blocked": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": [
@@ -130831,6 +130998,10 @@
                 ]
               },
               "sharedData": {
+                "type": "boolean",
+                "const": true
+              },
+              "blocked": {
                 "type": "boolean",
                 "const": true
               }
@@ -168696,6 +168867,14 @@
                         "maxLength": 2048
                       }
                     },
+                    "allowedInstallSources": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
                     "autoReview": {
                       "type": "object",
                       "properties": {
@@ -168854,6 +169033,14 @@
                       }
                     },
                     "allowRemoteAccess": {
+                      "maxItems": 256,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 2048
+                      }
+                    },
+                    "allowedInstallSources": {
                       "maxItems": 256,
                       "type": "array",
                       "items": {
@@ -169064,6 +169251,21 @@
                   }
                 ]
               },
+              "allowedInstallSources": {
+                "default": null,
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "autoReview": {
                 "default": {
                   "environment": [],
@@ -169150,6 +169352,7 @@
               "disableBuiltInBrowserEngine",
               "allowedApprovalModes",
               "allowRemoteAccess",
+              "allowedInstallSources",
               "autoReview",
               "updateChannel",
               "runbooks"

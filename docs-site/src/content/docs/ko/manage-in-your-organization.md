@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -109,6 +111,28 @@ Windows에서 이 정책을 **사용 안 함**으로 설정하거나 줄 없이 
 터미널에서는 `work allow --update`로 그 한 번의 업데이트만 허용해요.
 컴퓨터가 기다리는 동안 다른 기기의 작업에는 그 컴퓨터 이름과 함께 **허용 대기 중**이 표시돼요.
 **나중에** 다음에는 Infinitary가 스스로 배치한 작업은 다른 컴퓨터로 가고, 직접 그 컴퓨터에 둔 작업은 시작할 때까지 백로그에서 기다려요.
+
+## 정한 곳에서만 런북과 패널 허용하기 {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources`에는 일등항해사가 런북이나 패널을 추가할 수 있는 곳만 나열해요.
+각 항목은 한 줄의 텍스트예요.
+
+| 항목 | 허용하는 것 |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | 그 폴더와 그 안의 모든 것. 링크는 모두 따라가서 비교해요. |
+| `git:github.com/your-company` | 그 호스트의 그 경로 아래 있는 Git 주소(https 또는 ssh). |
+| `npm:@your-company` | 그 범위의 npm 패키지, 또는 이름이 정확히 같은 패키지 하나. npm 자체 레지스트리에서 가져와요. |
+| `npm:@your-company https://npm.example.com/` | 같은 것을 회사 레지스트리에서 가져와요. 사용자의 npm 설정과는 상관없어요. |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+빈 목록은 어떤 곳도 허용하지 않고, 읽을 수 없는 곳도 아무것도 허용하지 않아요.
+여러 곳이 목록을 정하면, 출처가 각 목록의 항목과 맞아야 해요.
+Infinitary는 무엇이든 가져오기 전에 출처를 확인하고, 사용자가 **추가**를 누를 때 한 번 더 확인해요.
+목록에 없는 곳에서 이전에 추가한 런북이나 패널은 작동하지 않고, 설정에 **조직이 차단함**과 **제거**가 표시돼요.
+기본 제공 런북은 계속 작동하고, 사용자가 직접 만든 런북과 패널도 마찬가지예요.
 
 ## 샘플 내려받기 {#download-the-samples}
 
@@ -235,6 +259,7 @@ printf '{"policy":"%s","signature":"%s"}' "$(base64 < policy.json | tr -d '\n')"
 - 진단이 꺼져 있으면 설정 → **일반**의 해당 줄에 스위치 대신 **꺼짐**과 그것을 설정한 위치가 표시돼요.
 - 사용량 보고가 꺼져 있으면 설정 → **지능**의 해당 줄에도 같은 방식으로 **꺼짐**이 표시되고, 이미 저장된 연결에는 **제거**만 제공돼요.
 - 허용이 필수이면 해당 줄에 규칙이 표시되고, 유효한 허용이 하나씩 나열되며 옆에 **모든 허용 끝내기**가 있어요.
+- 추가하는 런북과 패널이 제한되면 **런북과 패널을 가져오는 곳** 줄에 항목이 나열되고, 차단된 것은 설정 → **런북** 또는 설정 → **일반**의 **내 패널** 아래에 **조직이 차단함**으로 표시돼요.
 
 일반의 나머지 항목은 [설정](/ko/settings/#general)을, 각 부분이 보내는 내용은 [컴퓨터 밖으로 나가는 것](/ko/what-leaves-your-computer/)을 보세요.
 

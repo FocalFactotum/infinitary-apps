@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -109,6 +111,28 @@ Una actualización pregunta cada vez, y nombra la versión que hay allí y la ve
 En una terminal, `work allow --update` permite solo esa actualización.
 Mientras una computadora espera, la tarea del otro dispositivo indica **Esperando permiso en** esa computadora.
 Tras **Ahora no**, una tarea que Infinitary colocó por su cuenta pasa a otra computadora, y una tarea que pusiste en esa computadora espera en Pendientes hasta que la inicies.
+
+## Permitir manuales y paneles solo desde los lugares que elijas {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources` enumera los únicos lugares desde los que el primer oficial puede agregar un manual o un panel.
+Cada entrada es una línea de texto:
+
+| Entrada | Qué permite |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | Esa carpeta y todo lo que contiene, siguiendo cada enlace. |
+| `git:github.com/your-company` | Direcciones de Git en ese host bajo esa ruta, por https o ssh. |
+| `npm:@your-company` | Paquetes de npm en ese ámbito, o un paquete por su nombre exacto, desde el registro propio de npm. |
+| `npm:@your-company https://npm.example.com/` | Lo mismo, desde tu propio registro, digan lo que digan los ajustes de npm de la persona. |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+Una lista vacía no permite ningún lugar, y un lugar que no se puede leer tampoco permite ninguno.
+Cuando varios lugares establecen la lista, una fuente debe coincidir con una entrada en cada uno.
+Infinitary comprueba la fuente antes de obtener nada, y otra vez cuando la persona pulsa **Agregar**.
+Un manual o panel agregado antes desde un lugar que la lista deja fuera deja de funcionar, y Configuración lo muestra como **Bloqueado por tu organización** con **Quitar**.
+Los manuales incluidos siguen funcionando, igual que los manuales y paneles que crea la persona.
 
 ## Descargar los ejemplos {#download-the-samples}
 
@@ -235,6 +259,7 @@ Un lugar que no se puede leer, y las claves o valores que esta versión no conoc
 - Con los Diagnósticos desactivados, su fila en Configuración → **General** indica **Desactivado**, con el lugar que lo establece, en lugar del interruptor.
 - Con los informes de uso desactivados, su fila en Configuración → **Inteligencia** indica **Desactivado** de la misma forma, y solo ofrece **Quitar** para una conexión ya guardada.
 - Con un permiso obligatorio, su fila nombra la regla, y cada permiso vigente aparece en la lista con **Retirar todos los permisos** al lado.
+- Con los manuales y paneles agregados limitados, la fila **De dónde vienen los manuales y paneles** enumera tus entradas, y cada uno bloqueado indica **Bloqueado por tu organización**, en Configuración → **Manuales** o bajo **Tus paneles** en Configuración → **General**.
 
 Consulta [Configuración](/es/settings/#general) para el resto de General, y [Lo que sale de tu computadora](/es/what-leaves-your-computer/) para lo que envía cada parte.
 

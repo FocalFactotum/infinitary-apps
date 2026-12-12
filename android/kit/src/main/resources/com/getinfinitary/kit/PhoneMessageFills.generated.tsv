@@ -5540,6 +5540,7 @@ settingsPolicyAllowed
 settingsPolicyAutoReview		
 settingsPolicyAutoReviewOverLimit		
 settingsPolicyAutoReviewRules	allow,environment,hardDeny,softDeny	
+settingsPolicyBlocked		
 settingsPolicyBrowser		
 settingsPolicyBrowserEngine		
 settingsPolicyBrowserEngineOff		
@@ -5549,6 +5550,9 @@ settingsPolicyDiagnostics
 settingsPolicyDiagnosticsOff		
 settingsPolicyFrom	sources	
 settingsPolicyHeading		
+settingsPolicyInstallSources		
+settingsPolicyInstallSourcesNone		
+settingsPolicyInstallSourcesOnly	items	
 settingsPolicyIntro		
 settingsPolicyLimited		
 settingsPolicyListAllowedNone		
@@ -5891,6 +5895,7 @@ settingsRunbookSequencesName
 settingsRunbookTestingDescription		
 settingsRunbookTestingName		
 settingsRunbooksAsk		
+settingsRunbooksBlockedPolicy		
 settingsRunbooksBuiltIn		
 settingsRunbooksExampleAdd		
 settingsRunbooksExampleCopy	name	
@@ -5904,6 +5909,10 @@ settingsRunbooksOpenFailed
 settingsRunbooksOpenFolder		
 settingsRunbooksPanels	panels	
 settingsRunbooksPersonalPolicy		
+settingsRunbooksRemoveAsk	name	
+settingsRunbooksRemoveConfirm		
+settingsRunbooksRemoveKeep		
+settingsRunbooksRemoveNamed	name	
 settingsRunbooksReplacedByPolicy	name	
 settingsRunbooksView		
 settingsRunbooksViewLabel	name	

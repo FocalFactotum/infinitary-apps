@@ -5335,6 +5335,7 @@
 "settingsPolicyAutoReview" = "Правила режима «Автоматическое ревью»";
 "settingsPolicyAutoReviewOverLimit" = "Правил больше, чем может унести экипаж, поэтому режим «Автоматическое ревью» не разрешён.";
 "settingsPolicyAutoReviewRules" = "Правила для ревьюера Claude: окружение — %2$@, разрешить — %1$@, мягкий запрет — %4$@, жёсткий запрет — %3$@.";
+"settingsPolicyBlocked" = "Заблокировано вашей организацией";
 "settingsPolicyBrowser" = "Браузеры задач";
 "settingsPolicyBrowserEngine" = "Встроенный движок браузера";
 "settingsPolicyBrowserEngineOff" = "Отключён. Браузер экипажа открывается только в установленном Chrome или Edge, для каждого браузера в новом профиле.";
@@ -5344,6 +5345,9 @@
 "settingsPolicyDiagnosticsOff" = "Отключена. Infinitary не отправляет диагностику с этого компьютера и связанных с ним телефонов.";
 "settingsPolicyFrom" = "Источник: %1$@";
 "settingsPolicyHeading" = "Задано вашей организацией";
+"settingsPolicyInstallSources" = "Откуда берутся руководства и панели";
+"settingsPolicyInstallSourcesNone" = "Ни руководство, ни панель нельзя добавить ниоткуда.";
+"settingsPolicyInstallSourcesOnly" = "Руководства и панели можно добавлять только из места, которое разрешает каждый источник: %1$@.";
 "settingsPolicyIntro" = "Ваша организация управляет этими настройками на этом компьютере. Здесь их изменить нельзя.";
 "settingsPolicyLimited" = "Ограничено";
 "settingsPolicyListAllowedNone" = "Ничего не разрешено.";
@@ -5673,6 +5677,7 @@
 "settingsRunbookTestingDescription" = "Рекомендации по тестированию, когда в проекте планируют или меняют код.";
 "settingsRunbookTestingName" = "Правила тестирования";
 "settingsRunbooksAsk" = "Попросите старпома своими словами. Например:";
+"settingsRunbooksBlockedPolicy" = "Не используется: ваша организация не разрешает место, откуда добавлено это руководство. Вместо него используется встроенное руководство, которое оно заменяло.";
 "settingsRunbooksBuiltIn" = "Встроенные";
 "settingsRunbooksExampleAdd" = "Добавь руководство по веб-адресу или из папки, которыми со мной поделились.";
 "settingsRunbooksExampleCopy" = "Скопируй руководство «%1$@» и сделай так, чтобы копия всегда составляла план до начала разработки.";
@@ -5686,6 +5691,10 @@
 "settingsRunbooksOpenFolder" = "Открыть папку";
 "settingsRunbooksPanels" = "Пока руководство включено, оно показывает в ваших колонках: %1$@.";
 "settingsRunbooksPersonalPolicy" = "Не используется: ваша организация отключила ваши собственные руководства, включая копии встроенных руководств. Вместо копии используется встроенное руководство, которое она заменяла.";
+"settingsRunbooksRemoveAsk" = "Удалить %1$@? Его файлы и сохранённые данные его панелей удалятся вместе с ним.";
+"settingsRunbooksRemoveConfirm" = "Удалить";
+"settingsRunbooksRemoveKeep" = "Оставить";
+"settingsRunbooksRemoveNamed" = "Удалить %1$@";
 "settingsRunbooksReplacedByPolicy" = "Выключено: ваша организация держит включённым руководство «%1$@» вместо него. Здесь это изменить нельзя.";
 "settingsRunbooksView" = "Просмотреть";
 "settingsRunbooksViewLabel" = "Просмотреть руководство %1$@";

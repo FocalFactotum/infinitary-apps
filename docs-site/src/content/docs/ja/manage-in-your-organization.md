@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -110,6 +112,28 @@ Windows では、このポリシーを **無効** にしても、行を入れず
 ターミナルでは、`work allow --update` でその1回のアップデートだけを許可します。
 コンピューターが待っている間、もう一方のデバイスのタスクには、そのコンピューターの名前とともに **許可待ち** と表示されます。
 **今はしない** の後、Infinitary が自動で配置したタスクは別のコンピューターに移り、あなたがそのコンピューターに置いたタスクは、あなたが開始するまでバックログで待ちます。
+
+## ランブックとパネルを選んだ場所からだけ許可する {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources` には、一等航海士がランブックやパネルを追加してよい場所だけを並べます。
+各エントリーは 1 行のテキストです。
+
+| エントリー | 許可するもの |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | そのフォルダーとその中のすべて。リンクはすべてたどって比べます。 |
+| `git:github.com/your-company` | そのホストのそのパスの下にある Git アドレス（https または ssh）。 |
+| `npm:@your-company` | そのスコープの npm パッケージ、または名前が完全に一致する 1 つのパッケージ。npm 自身のレジストリから取得します。 |
+| `npm:@your-company https://npm.example.com/` | 同じものを、あなたのレジストリから取得します。本人の npm 設定は関係しません。 |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+空のリストはどの場所も許可せず、読み取れない場所も何も許可しません。
+複数の場所がリストを設定しているときは、取得元がそれぞれのリストのエントリーに一致する必要があります。
+Infinitary は何かを取得する前に取得元を確認し、本人が **追加** を押したときにもう一度確認します。
+リストに含まれない場所から以前に追加したランブックやパネルは動かなくなり、設定に **組織によりブロックされています** と **削除** が表示されます。
+組み込みのランブックはそのまま動き、本人が作ったランブックやパネルも同じです。
 
 ## サンプルをダウンロードする {#download-the-samples}
 
@@ -236,6 +260,7 @@ printf '{"policy":"%s","signature":"%s"}' "$(base64 < policy.json | tr -d '\n')"
 - 診断がオフのときは、設定 → **一般** のその行に、スイッチの代わりに **オフ** と、それを設定した場所が表示されます。
 - 使用量レポートがオフのときは、設定 → **インテリジェンス** のその行に同じように **オフ** と表示され、保存済みの接続には **削除** だけが表示されます。
 - 許可が必須のときは、その行にルールが表示され、有効な許可がそれぞれ一覧になり、横に **すべての許可を終了** が表示されます。
+- 追加するランブックとパネルが制限されているときは、**ランブックとパネルの入手元** の行にエントリーが並び、ブロックされたものには設定 → **ランブック**、または設定 → **一般** の **あなたのパネル** の下に **組織によりブロックされています** と表示されます。
 
 一般のそのほかの項目は[設定](/ja/settings/#general)を、各部分が送るものは[コンピューターから送られるもの](/ja/what-leaves-your-computer/)を参照してください。
 

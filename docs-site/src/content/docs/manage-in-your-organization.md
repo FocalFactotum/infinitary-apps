@@ -63,6 +63,28 @@ In a terminal, `work allow --update` lets that one update run.
 While a computer waits, the other device's task reads **Waiting for a yes on** that computer.
 After **Not now**, a task Infinitary placed on its own goes to another computer, and a task you put on that computer waits in your backlog until you start it.
 
+## Allow runbooks and panels only from places you choose
+
+`allowedInstallSources` lists the only places the first mate may add a runbook or panel from.
+Each entry is one line of text:
+
+| Entry | What it allows |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | That folder and everything inside it, with every link followed. |
+| `git:github.com/your-company` | Git addresses on that host under that path, over https or ssh. |
+| `npm:@your-company` | npm packages in that scope, or one package by its exact name, from npm's own registry. |
+| `npm:@your-company https://npm.example.com/` | The same, from your own registry, whatever the person's npm settings say. |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+An empty list allows no place, and a place that cannot be read allows none either.
+When several places set the list, a source must match an entry in every one.
+Infinitary checks the source before it fetches anything, and again when the person presses **Add it**.
+A runbook or panel added earlier from a place the list leaves out stops working, and Settings shows it as **Blocked by your organization** with **Remove**.
+Built-in runbooks keep working, and so do the runbooks and panels the person makes.
+
 ## Download the samples
 
 Each sample sets all five switches to `true`.
@@ -188,6 +210,7 @@ A place that cannot be read, and keys or values this version does not know, each
 - With Diagnostics off, its row in Settings → **General** reads **Off**, with the place that sets it, in place of the switch.
 - With usage reporting off, its row in Settings → **Intelligence** reads **Off** in the same way, and offers only **Remove** for a connection already saved.
 - With a yes required, its row names the rule, and each yes standing is listed with **End every yes** beside it.
+- With added runbooks and panels limited, the **Where runbooks and panels come from** row lists your entries, and each blocked one reads **Blocked by your organization**, in Settings → **Runbooks** or under **Your panels** in Settings → **General**.
 
 See [Settings](/settings/#general) for the rest of General, and [What leaves your computer](/what-leaves-your-computer/) for what each part sends.
 

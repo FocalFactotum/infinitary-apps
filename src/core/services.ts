@@ -311,15 +311,11 @@ export async function createServices(
     ),
   );
   const settings = new SettingsStore(db, desktopConventions(host.app.platform).dictationKey);
-  const pluginRecords = new PluginRecords(db);
+  const pluginRecords = new PluginRecords(db, Date.now, () => policy.current());
   const runbooks = new Runbooks(
     join(runbookSource, "resources/runbooks"),
     settings,
-    () =>
-      pluginRecords
-        .installed()
-        .filter((record) => record.kind === "runbook")
-        .map((record) => join(paths.pluginsDir, record.id)),
+    () => pluginRecords.installedDirs("runbook", paths.pluginsDir),
     join(paths.personalWorkspaceDir, "runbooks"),
     // Batched pull requests stay offered while a project still uses them (docs/runbooks.md, "Built-ins").
     (offer) =>
@@ -331,6 +327,7 @@ export async function createServices(
         : [],
     () => !policy.current().effective.disablePersonalResources,
     () => policy.current().effective.runbooks,
+    () => pluginRecords.blocked(),
   );
   policy.subscribe(() => runbooks.policyChanged());
   startTimings.mark("settings-runbooks");
@@ -1159,7 +1156,7 @@ export async function createServices(
   notifier.observe(supervisor.cards.ended.stack());
   // The old name's warning card, once per folder (docs/integrations.md, "The inbox").
   integrationInbox.warnOldNameThrough((card) => supervisor.cards.hostCards.raiseHostCard(card));
-  const { pluginInstaller, removePanel } = await startHomePlugins({
+  const { pluginInstaller, removePanel, removeRunbook } = await startHomePlugins({
     pluginRecords,
     runbooks,
     paths,
@@ -1731,6 +1728,7 @@ export async function createServices(
     recordReader,
     personal,
     removePanel,
+    removeRunbook,
     panelMounts,
     get browsers() {
       return readBrowsers();

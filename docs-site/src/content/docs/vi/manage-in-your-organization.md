@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -109,6 +111,28 @@ Bản cập nhật lần nào cũng hỏi, ghi rõ phiên bản hiện có ở �
 Trong terminal, `work allow --update` cho phép riêng lần cập nhật đó.
 Trong khi máy tính chờ, tác vụ của thiết bị kia hiển thị **Đang chờ đồng ý trên** máy tính đó.
 Sau **Để sau**, tác vụ do Infinitary tự đặt sẽ chuyển sang máy tính khác, còn tác vụ bạn đặt trên máy tính đó sẽ chờ trong Kho chờ cho đến khi bạn bắt đầu nó.
+
+## Chỉ cho phép quy trình và bảng từ những nơi bạn chọn {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources` liệt kê những nơi duy nhất mà thuyền phó có thể thêm quy trình hoặc bảng từ đó.
+Mỗi mục là một dòng văn bản:
+
+| Mục | Cho phép gì |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | Thư mục đó và mọi thứ bên trong, theo mọi liên kết. |
+| `git:github.com/your-company` | Địa chỉ Git trên máy chủ đó dưới đường dẫn đó, qua https hoặc ssh. |
+| `npm:@your-company` | Gói npm trong phạm vi đó, hoặc một gói theo đúng tên, từ registry của chính npm. |
+| `npm:@your-company https://npm.example.com/` | Như trên, từ registry của riêng bạn, bất kể cài đặt npm của người dùng. |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+Danh sách trống không cho phép nơi nào, và một nơi không đọc được cũng không cho phép nơi nào.
+Khi nhiều nơi đặt danh sách, nguồn phải khớp với một mục trong từng nơi.
+Infinitary kiểm tra nguồn trước khi tải bất cứ thứ gì, và kiểm tra lại khi người dùng nhấn **Thêm**.
+Quy trình hoặc bảng đã thêm trước đó từ một nơi ngoài danh sách sẽ ngừng hoạt động, và Cài đặt hiển thị nó là **Bị tổ chức của bạn chặn** với **Gỡ bỏ**.
+Các quy trình tích hợp sẵn vẫn hoạt động, và các quy trình và bảng do người dùng tự làm cũng vậy.
 
 ## Tải các mẫu {#download-the-samples}
 
@@ -235,6 +259,7 @@ Một nơi không đọc được, và các khóa hay giá trị mà phiên bả
 - Khi Chẩn đoán bị tắt, hàng của nó trong Cài đặt → **Chung** hiển thị **Tắt**, cùng nơi đặt nó, thay cho công tắc.
 - Khi báo cáo mức sử dụng bị tắt, hàng của nó trong Cài đặt → **Trí tuệ** cũng hiển thị **Tắt** như vậy, và chỉ còn **Gỡ bỏ** cho kết nối đã lưu.
 - Khi bắt buộc phải có sự đồng ý, hàng của nó nêu quy tắc, và mỗi sự đồng ý còn hiệu lực được liệt kê với **Kết thúc mọi sự đồng ý** bên cạnh.
+- Khi quy trình và bảng được thêm bị giới hạn, hàng **Nơi lấy quy trình và bảng** liệt kê các mục của bạn, và mỗi mục bị chặn hiển thị **Bị tổ chức của bạn chặn**, trong Cài đặt → **Quy trình** hoặc dưới **Bảng của bạn** trong Cài đặt → **Chung**.
 
 Xem [Cài đặt](/vi/settings/#general) để biết phần còn lại của Chung, và [Những gì rời khỏi máy tính của bạn](/vi/what-leaves-your-computer/) để biết mỗi phần gửi gì.
 

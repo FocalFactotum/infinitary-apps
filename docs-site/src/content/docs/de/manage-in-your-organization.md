@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -109,6 +111,28 @@ Ein Update fragt jedes Mal und nennt die Version dort und die Version, die darau
 Im Terminal lässt `work allow --update` genau dieses eine Update zu.
 Während ein Computer wartet, zeigt die Aufgabe des anderen Geräts **Wartet auf Zustimmung an** diesem Computer.
 Nach **Nicht jetzt** geht eine Aufgabe, die Infinitary selbst platziert hat, an einen anderen Computer, und eine Aufgabe, die du auf diesen Computer gelegt hast, wartet in deinem Backlog, bis du sie startest.
+
+## Leitfäden und Panels nur von Orten erlauben, die du wählst {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources` listet die einzigen Orte, von denen der erste Offizier einen Leitfaden oder ein Panel hinzufügen darf.
+Jeder Eintrag ist eine Zeile Text:
+
+| Eintrag | Was er erlaubt |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | Diesen Ordner und alles darin, mit jedem Link aufgelöst. |
+| `git:github.com/your-company` | Git-Adressen auf diesem Host unter diesem Pfad, über https oder ssh. |
+| `npm:@your-company` | npm-Pakete in diesem Scope oder ein Paket mit genau diesem Namen, aus npms eigener Registry. |
+| `npm:@your-company https://npm.example.com/` | Dasselbe aus deiner eigenen Registry, egal was die npm-Einstellungen der Person sagen. |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+Eine leere Liste erlaubt keinen Ort, und ein Ort, der sich nicht lesen lässt, erlaubt auch keinen.
+Legen mehrere Orte die Liste fest, muss eine Quelle in jeder einen Eintrag treffen.
+Infinitary prüft die Quelle, bevor es etwas holt, und noch einmal, wenn die Person **Hinzufügen** drückt.
+Ein früher hinzugefügter Leitfaden oder ein Panel von einem Ort, den die Liste auslässt, funktioniert nicht mehr, und die Einstellungen zeigen ihn als **Von deiner Organisation blockiert** mit **Entfernen**.
+Mitgelieferte Leitfäden funktionieren weiter, ebenso die Leitfäden und Panels, die die Person selbst macht.
 
 ## Die Beispiele herunterladen {#download-the-samples}
 
@@ -235,6 +259,7 @@ Ein Ort, der nicht gelesen werden kann, und Schlüssel oder Werte, die diese Ver
 - Ist die Diagnose aus, zeigt ihre Zeile in Einstellungen → **Allgemein** statt des Schalters **Aus**, mit dem Ort, der es festlegt.
 - Sind die Nutzungsberichte aus, zeigt ihre Zeile in Einstellungen → **Intelligenz** auf dieselbe Weise **Aus** und bietet für eine bereits gespeicherte Verbindung nur **Entfernen** an.
 - Ist eine Zustimmung erforderlich, nennt ihre Zeile die Regel, und jede geltende Zustimmung steht in der Liste, mit **Jede Zustimmung beenden** daneben.
+- Sind hinzugefügte Leitfäden und Panels begrenzt, listet die Zeile **Herkunft von Leitfäden und Panels** deine Einträge, und jeder blockierte zeigt **Von deiner Organisation blockiert**, in Einstellungen → **Leitfäden** oder unter **Deine Panels** in Einstellungen → **Allgemein**.
 
 Siehe [Einstellungen](/de/settings/#general) für den Rest von Allgemein und [Was deinen Computer verlässt](/de/what-leaves-your-computer/) dafür, was jeder Teil sendet.
 

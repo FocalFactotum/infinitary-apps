@@ -8,6 +8,8 @@ source:
     "7fd06f337df30086"
   "#ask-the-person-before-another-device-drives-a-computer":
     "afd182ab4ca0e4e3"
+  "#allow-runbooks-and-panels-only-from-places-you-choose":
+    "00e57da3694cf551"
   "#download-the-samples":
     "de3629dc4331670d"
   "#where-the-policy-lives":
@@ -27,7 +29,7 @@ source:
   "#how-each-computer-reads-it":
     "191d5d4a4676b70b"
   "#what-people-see-on-a-managed-computer":
-    "85fb0dd13bc3fe8f"
+    "bcb3a1b6fa179289"
   "#what-the-switches-leave-out":
     "526cad75fc76f61d"
   "#send-usage-errors-and-an-audit-log-to-your-collector":
@@ -109,6 +111,28 @@ description: 給管理員看的。透過 Mac 設定描述檔、Windows 群組原
 在終端機中，`work allow --update` 只允許這一次更新。
 電腦等待期間，另一台裝置上的任務會顯示 **正在等待許可**，並寫明那台電腦。
 選擇 **暫時不要** 後，Infinitary 自動安排的任務會換到另一台電腦，你放到那台電腦上的任務會在待辦清單中等待，直到你開始它。
+
+## 只允許從你選定的地方加入作業手冊和面板 {#allow-runbooks-and-panels-only-from-places-you-choose}
+
+`allowedInstallSources` 列出大副可以從中加入作業手冊或面板的唯一地方。
+每個項目是一行文字：
+
+| 項目 | 允許什麼 |
+| --- | --- |
+| `folder:/Library/Company/Runbooks` | 該資料夾及其中的一切，比對時會跟隨每個連結。 |
+| `git:github.com/your-company` | 該主機上該路徑下的 Git 位址，透過 https 或 ssh。 |
+| `npm:@your-company` | 該範圍中的 npm 套件，或名稱完全相同的一個套件，從 npm 自己的登錄庫取得。 |
+| `npm:@your-company https://npm.example.com/` | 同上，但從你自己的登錄庫取得，不受這個人 npm 設定的影響。 |
+
+```json
+{ "allowedInstallSources": ["git:github.com/your-company", "npm:@your-company"] }
+```
+
+空清單不允許任何地方，無法讀取的地方也不允許任何地方。
+當多個地方設定了這個清單時，來源必須在每一個裡都符合一個項目。
+Infinitary 在擷取任何內容之前檢查來源，並在這個人按下 **加入** 時再檢查一次。
+以前從清單之外的地方加入的作業手冊或面板會停止運作，設定中會顯示 **已被你的組織封鎖** 和 **移除**。
+內建作業手冊照常運作，這個人自己做的作業手冊和面板也是。
 
 ## 下載範例 {#download-the-samples}
 
@@ -235,6 +259,7 @@ printf '{"policy":"%s","signature":"%s"}' "$(base64 < policy.json | tr -d '\n')"
 - 診斷關閉後，它在設定 → **一般** 中的那一列會顯示 **關閉** 以及設定它的位置，取代開關。
 - 用量回報關閉後，它在設定 → **智慧等級** 中的那一列同樣顯示 **關閉**，對已儲存的連線只提供 **移除**。
 - 需要許可時，它的那一列會寫明這條規則，並列出每個仍然有效的許可，旁邊有 **結束全部許可**。
+- 限制了加入的作業手冊和面板時，**作業手冊和面板的來源** 這一列會列出你的項目，每個被封鎖的會在設定 → **作業手冊** 中，或在設定 → **一般** 的 **你的面板** 下顯示 **已被你的組織封鎖**。
 
 「一般」的其他內容請看 [設定](/zh-hant/settings/#general)，每個部分會傳送什麼請看 [哪些東西會離開你的電腦](/zh-hant/what-leaves-your-computer/)。
 
