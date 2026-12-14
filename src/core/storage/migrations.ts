@@ -1705,4 +1705,9 @@ export const MIGRATIONS: readonly Migration[] = [
   addQuietLookFacts,
   // A finished task's time, kept; its own comment says what and how to undo it.
   addTaskTimeTotals,
+  // A task's short title (docs/task-record.md, "A task's short title"): null
+  // on every existing task, which reads its title's first three words.
+  // `TaskService` is the only writer; no published view reads it. Dropping
+  // the column reverses it.
+  (db) => addColumn(db, "tasks", "short_title", "TEXT"),
 ];
