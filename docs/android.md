@@ -524,6 +524,6 @@ A journey back without some of its iPhone part's cards names them here with the 
 | `talk-tasks` | `testTasksAndSteer` | `TalkTasksJourney` |
 | `cards-carried` | `testCardChoiceCarries` | Phase 1, pending INF-11845, INF-11876, INF-11874 |
 | `talk-compose` | `testComposeAndSend` | Phase 1, pending INF-11895 |
-| `rest` | `testCharacterAndPastChoices` | Phase 1, pending INF-11874, INF-11875 |
+| `rest` | `testCharacterAndPastChoices` | `CharacterAndPastChoicesJourney` |
 
 The approved exceptions have no part in `PHONE_PARTS` beyond `sample` and `cards-swipe`: the widget and app shortcuts are checked by their own tests in Phase 3, as `PhoneGlanceTests` and `PhoneShortcutTests` check them on the iPhone.
