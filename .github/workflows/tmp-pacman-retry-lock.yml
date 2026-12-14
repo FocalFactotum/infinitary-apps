@@ -1,0 +1,55 @@
+name: tmp pacman retry lock
+on:
+  push:
+    branches: [tmp/pacman-retry-lock]
+permissions:
+  contents: read
+jobs:
+  repro:
+    name: pacman retry after the limit (${{ matrix.variant }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [main, fix]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Start a clean Arch Linux ARM box
+        run: |
+          docker pull -q menci/archlinuxarm:latest
+          docker run -d --name box --privileged --network host --ipc host -v "$GITHUB_WORKSPACE:/w:ro" menci/archlinuxarm:latest sleep infinity
+          docker exec box sed -n 's/^\(DownloadUser\|Server\)/&/p' /etc/pacman.conf /etc/pacman.d/mirrorlist | head -5
+          docker exec box pacman --version | sed -n 2,3p
+          curl -sI http://mirror.archlinuxarm.org/aarch64/core/core.db | grep -i '^location' || true
+      - name: Stall the first pacman once it holds its lock, as a slow mirror does
+        run: |
+          # Stops the first pacman (and its download child) once the lock file
+          # exists; timeout's SIGTERM and SIGCONT then end it as a stalled one.
+          docker exec -d box bash -c '
+            while [ ! -e /var/lib/pacman/db.lck ]; do sleep 0.05; done
+            for p in /proc/[0-9]*; do
+              [ "$(cat $p/comm 2>/dev/null)" = pacman ] && kill -STOP "${p#/proc/}" && echo "${p#/proc/}" >> /tmp/stopped
+            done'
+      - name: Run the package check attempts (${{ matrix.variant }})
+        run: |
+          if [ "${{ matrix.variant }}" = main ]; then script=/w/scripts/package-check-attempts.sh; else script=/w/new.sh; fi
+          start=$(date +%s)
+          code=0
+          docker exec box bash -euo pipefail -c "'$script' 2m pacman -Syu --noconfirm --needed base-devel" > out.txt 2> err.txt || code=$?
+          echo "exit: $code after $(( $(date +%s) - start ))s"
+          echo "--- stopped pids"; docker exec box cat /tmp/stopped || true
+          echo "--- stderr"; cat err.txt
+          echo "--- stdout tail"; tail -n 15 out.txt
+          echo "--- lock after"; docker exec box ls -la /var/lib/pacman/db.lck 2>&1 || true
+          echo "--- base-devel"; docker exec box pacman -Q base-devel 2>&1 || true
+          echo "--- pacman processes left"; docker exec box bash -c 'for p in /proc/[0-9]*; do c=$(cat $p/comm 2>/dev/null); [ "$c" = pacman ] && echo "$p $c $(grep -E "^(State|PPid):" $p/status | xargs)"; done; true'
+          echo "$code" > code.txt
+      - name: Judge
+        run: |
+          code=$(cat code.txt)
+          if [ "${{ matrix.variant }}" = main ]; then
+            grep -q 'unable to lock database' err.txt && [ "$code" != 0 ] && echo "main: the retry met the lock the ended attempt left"
+          else
+            [ "$code" = 0 ] && ! grep -q 'unable to lock database' err.txt && grep -q 'exited with status 124; retrying once' err.txt && echo "fix: the retry took the lock and installed base-devel"
+          fi
