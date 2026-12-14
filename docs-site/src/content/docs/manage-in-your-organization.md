@@ -106,7 +106,7 @@ Each list holds at most 64 rules, and all the lists together at most 16,000 char
 ## Limit what the crew's browser opens
 
 Five more keys limit the crew's browser on the computer it runs on, without turning it off.
-A task on another of the person's computers follows that computer's own policy for these keys.
+A task on another of the person's computers follows the strictest of that computer's policy and the policy where the first mate lives for these keys too, as for every other key.
 
 | Key | What it does |
 | --- | --- |

@@ -13,7 +13,7 @@ source:
   "#the-reviewers-rules":
     "e5a1fb566fedc593"
   "#limit-what-the-crews-browser-opens":
-    "e6b37caaa06030bd"
+    "4f28b2714f8f4613"
   "#keep-sign-ins-to-your-organizations-accounts":
     "e0c30b9396bd948f"
   "#download-the-samples":
@@ -168,7 +168,7 @@ Windows では、このポリシーを **無効** にしても、行を入れず
 ## 乗組員のブラウザが開くものを制限する {#limit-what-the-crews-browser-opens}
 
 さらに 5 つのキーで、乗組員のブラウザをオフにせずに、それが動くコンピューターで制限できます。
-その人の別のコンピューターで動くタスクは、これらのキーについては、そのコンピューター自身のポリシーに従います。
+その人の別のコンピューターで動くタスクは、ほかのキーと同じく、これらのキーについても、そのコンピューターのポリシーと一等航海士がいるコンピューターのポリシーのうち厳しい方に従います。
 
 | キー | 働き |
 | --- | --- |

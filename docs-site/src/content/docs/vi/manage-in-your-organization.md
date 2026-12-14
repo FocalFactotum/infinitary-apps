@@ -13,7 +13,7 @@ source:
   "#the-reviewers-rules":
     "e5a1fb566fedc593"
   "#limit-what-the-crews-browser-opens":
-    "e6b37caaa06030bd"
+    "4f28b2714f8f4613"
   "#keep-sign-ins-to-your-organizations-accounts":
     "e0c30b9396bd948f"
   "#download-the-samples":
@@ -167,7 +167,7 @@ Mỗi danh sách chứa tối đa 64 quy tắc, và tất cả danh sách cộng
 ## Giới hạn những gì trình duyệt của thủy thủ đoàn mở {#limit-what-the-crews-browser-opens}
 
 Năm khóa nữa giới hạn trình duyệt của thủy thủ đoàn trên máy tính nơi nó chạy, mà không tắt nó.
-Một tác vụ trên một máy tính khác của cùng người đó tuân theo chính sách riêng của máy tính đó cho các khóa này.
+Một tác vụ trên một máy tính khác của cùng người đó cũng tuân theo chính sách nghiêm ngặt hơn giữa chính sách của máy tính đó và chính sách nơi thuyền phó sống cho các khóa này, như với mọi khóa khác.
 
 | Khóa | Những gì nó làm |
 | --- | --- |

@@ -13,7 +13,7 @@ source:
   "#the-reviewers-rules":
     "e5a1fb566fedc593"
   "#limit-what-the-crews-browser-opens":
-    "e6b37caaa06030bd"
+    "4f28b2714f8f4613"
   "#keep-sign-ins-to-your-organizations-accounts":
     "e0c30b9396bd948f"
   "#download-the-samples":
@@ -167,7 +167,7 @@ Cada lista guarda no máximo 64 regras, e todas as listas juntas no máximo 16.0
 ## Limitar o que o navegador da tripulação abre {#limit-what-the-crews-browser-opens}
 
 Mais cinco chaves limitam o navegador da tripulação no computador onde ele roda, sem desativá-lo.
-Uma tarefa em outro dos computadores da pessoa segue a própria política daquele computador para essas chaves.
+Uma tarefa em outro dos computadores da pessoa segue também para essas chaves a mais rígida entre a política daquele computador e a política onde vive o imediato, como em qualquer outra chave.
 
 | Chave | O que ela faz |
 | --- | --- |
