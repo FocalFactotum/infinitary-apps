@@ -487,7 +487,7 @@ A journey back without some of its iPhone part's cards names them here with the 
 | `cards-top-bar` | `testCardTopBar` | Phase 1, pending INF-11812 |
 | `cards-revised-scroll` | `testRevisedCardScrollsToItsChoices` | `CardsRevisedScrollJourney` |
 | `project-filter` | `testProjectFilter` | `ProjectFilterJourney` |
-| `project-filter-cards` | `testProjectFilterCards` | Phase 1, pending INF-11856 |
+| `project-filter-cards` | `testProjectFilterCards` | `ProjectFilterCardsJourney` |
 | `tasks-rest` | `testTasksRestAtWorkingsEnd` | `TasksRestJourney` |
 | `scene-drift` | `testFirstMateStaysWhereDraggedAfterCards` | Phase 1, pending INF-11857 |
 | `cards-new` | `testNewCardsWalk` | `CardsNewJourney` |
@@ -521,7 +521,7 @@ A journey back without some of its iPhone part's cards names them here with the 
 | `weak-link` | `PhoneWeakLinkTests` (kit tests) | Phase 1, as JVM kit tests |
 | `sent-rows` | `testSentPicturesAndFiles` | `SentRowsJourney` |
 | `tailscale` | `testTailscaleInApp` | `TailscaleJourney` |
-| `talk-tasks` | `testTasksAndSteer` | Phase 1, pending INF-11893, INF-11856 |
+| `talk-tasks` | `testTasksAndSteer` | `TalkTasksJourney` |
 | `cards-carried` | `testCardChoiceCarries` | Phase 1, pending INF-11845, INF-11876, INF-11874 |
 | `talk-compose` | `testComposeAndSend` | Phase 1, pending INF-11895 |
 | `rest` | `testCharacterAndPastChoices` | Phase 1, pending INF-11874, INF-11875 |
