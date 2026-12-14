@@ -509,7 +509,7 @@ A journey back without some of its iPhone part's cards names them here with the 
 | `card-questions` | `testCardQuestionSteps` | `CardQuestionsJourney` |
 | `google` | `testGoogleSignInAndOut` | `GoogleJourney` |
 | `settings-pages` | `testSettingsPages` | Phase 3 |
-| `languages` | `testLanguages` | Phase 1, pending INF-11874 |
+| `languages` | `testLanguages` | `LanguagesJourney` |
 | `sample` | `testSample` | `SampleJourney` |
 | `panels-files` | `testPanelFiles` | `PanelFilesJourney` |
 | `panels` | `testPanelsTab` | `PanelsTabJourney` |
