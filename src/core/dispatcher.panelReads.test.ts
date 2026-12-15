@@ -107,8 +107,11 @@ describe("the feed and a task's record as a panel reads them", () => {
 
     core = await startCore(fakeHost(userDataDir).host);
     const { servedModels } = core.services;
-    await waitFor(() => accounts.every(({ id }) => servedModels.lastFailure(id) === "no_client"));
+    // Both accounts share a store. The quota refresh retries the read deferred behind the first.
+    const missingClient = ({ id }: { id: string }) => servedModels.lastFailure(id) === "no_client";
+    await waitFor(() => accounts.some(missingClient));
     await core.dispatch("inf:quota:refresh", []);
+    await waitFor(() => accounts.every(missingClient));
     const addresses = (value: unknown) => [...new Set(JSON.stringify(value).match(ADDRESS))];
 
     const ownFeed = await core.dispatch("inf:feed:recent", []);
