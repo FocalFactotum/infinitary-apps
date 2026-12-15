@@ -983,6 +983,7 @@ describe("the idle ladder across a restart", () => {
     await core?.services.workspace.deletionsSettled();
     core = undefined;
     await catalogRefreshesSettled();
+    vi.unstubAllEnvs();
     rmSync(userDataDir, { recursive: true, force: true });
     rmSync(quotaDir, { recursive: true, force: true });
     delete process.env.INFINITARY_QUOTA_FIXTURE_DIR;
@@ -1059,6 +1060,7 @@ describe("the idle ladder across a restart", () => {
   // each computer's accounts through the computer port, so the port is there
   // before boot recovery runs.
   it("boots with work open on a home account a cut-off still holds, and tells the first mate once", async () => {
+    vi.stubEnv("INFINITARY_CLAUDE_CLI", "/nonexistent-test-claude");
     userDataDir = scratchDir("infinitary-core-cut-off-");
     quotaDir = scratchDir("infinitary-core-cut-off-quota-");
     writeFileSync(

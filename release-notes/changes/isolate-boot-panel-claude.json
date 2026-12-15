@@ -1,0 +1,9 @@
+{
+  "entries": [],
+  "exclusions": [
+    {
+      "id": "isolate-boot-panel-claude",
+      "reason": "Only the boot and panel reader tests change how they isolate the installed Claude client."
+    }
+  ]
+}

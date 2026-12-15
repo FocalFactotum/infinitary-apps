@@ -41,6 +41,7 @@ describe("the feed and a task's record as a panel reads them", () => {
   });
 
   it("names each Claude account without its sign-in email for a panel, and keeps it for the app's own", async () => {
+    vi.stubEnv("INFINITARY_CLAUDE_CLI", "/nonexistent-test-claude");
     vi.stubEnv("PI_OFFLINE", "1");
     userDataDir = scratchDir("core-panel-reads-");
     const { accountsDir } = appPathsFor(userDataDir);
