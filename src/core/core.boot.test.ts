@@ -1060,8 +1060,10 @@ describe("the idle ladder across a restart", () => {
   // each computer's accounts through the computer port, so the port is there
   // before boot recovery runs.
   it("boots with work open on a home account a cut-off still holds, and tells the first mate once", async () => {
-    vi.stubEnv("INFINITARY_CLAUDE_CLI", "/nonexistent-test-claude");
     userDataDir = scratchDir("infinitary-core-cut-off-");
+    vi.stubEnv("HOME", userDataDir);
+    vi.stubEnv("CFFIXED_USER_HOME", userDataDir);
+    vi.stubEnv("INFINITARY_CLAUDE_CLI", "/nonexistent-test-claude");
     quotaDir = scratchDir("infinitary-core-cut-off-quota-");
     writeFileSync(
       join(quotaDir, "snapshot.json"),
@@ -1107,6 +1109,10 @@ describe("the idle ladder across a restart", () => {
 
     core = await startCore(fakeHost(userDataDir).host);
     const booted = core;
+    // The idle catalog read outlives disposal and can otherwise resolve the real CLI after teardown.
+    await waitFor(
+      () => booted.services.servedModels.lastFailure("acct_claude_home") === "no_client",
+    );
     expect(booted.services.vault.cutOff("acct_claude_home")?.class).toBe("signed_out");
     await booted.dispose();
     core = undefined;

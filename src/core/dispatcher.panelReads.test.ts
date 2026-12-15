@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { said, saidLine } from "@shared/i18n/said";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fakeHost, quotaFixture } from "../../tests/helpers/bootedCore";
+import { fakeHost, quotaFixture, waitFor } from "../../tests/helpers/bootedCore";
 import { scratchDir } from "../../tests/helpers/scratchDirs";
 import { type Core, startCore } from "./index";
 import { appPathsFor } from "./paths";
@@ -41,9 +41,11 @@ describe("the feed and a task's record as a panel reads them", () => {
   });
 
   it("names each Claude account without its sign-in email for a panel, and keeps it for the app's own", async () => {
-    vi.stubEnv("INFINITARY_CLAUDE_CLI", "/nonexistent-test-claude");
     vi.stubEnv("PI_OFFLINE", "1");
     userDataDir = scratchDir("core-panel-reads-");
+    vi.stubEnv("HOME", userDataDir);
+    vi.stubEnv("CFFIXED_USER_HOME", userDataDir);
+    vi.stubEnv("INFINITARY_CLAUDE_CLI", "/nonexistent-test-claude");
     const { accountsDir } = appPathsFor(userDataDir);
     const accounts = [
       { id: "acct-claude-home", label: HOME },
@@ -104,6 +106,8 @@ describe("the feed and a task's record as a panel reads them", () => {
     db.close();
 
     core = await startCore(fakeHost(userDataDir).host);
+    const { servedModels } = core.services;
+    await waitFor(() => accounts.every(({ id }) => servedModels.lastFailure(id) === "no_client"));
     await core.dispatch("inf:quota:refresh", []);
     const addresses = (value: unknown) => [...new Set(JSON.stringify(value).match(ADDRESS))];
 
