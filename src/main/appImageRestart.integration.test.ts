@@ -3,6 +3,7 @@ import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { scratchDir } from "../../tests/helpers/scratchDirs";
+import { shellQuote } from "../core/terminalStep/wrapper";
 import { startAppImageAfterExit } from "./appImageRestart";
 
 // #697: the replaced file starts only after the installing process has ended,
@@ -20,7 +21,7 @@ describe("the replaced file starts only after the installing process has ended",
     await new Promise((resolve) => sleeper.once("exit", resolve));
     startAppImageAfterExit({
       target: "/bin/sh",
-      args: ["-c", `kill -0 ${pid} 2>/dev/null && echo alive || echo dead > ${marker}`],
+      args: ["-c", `kill -0 ${pid} 2>/dev/null && echo alive || echo dead > ${shellQuote(marker)}`],
       env: { APPDIR: "/tmp/.mount_old", PATH: "/usr/bin:/bin" },
       pid,
     });
@@ -35,7 +36,7 @@ describe("the replaced file starts only after the installing process has ended",
     const pid = requirePid(sleeper);
     startAppImageAfterExit({
       target: "/bin/sh",
-      args: ["-c", `echo started > ${marker}`],
+      args: ["-c", `echo started > ${shellQuote(marker)}`],
       env: { PATH: "/usr/bin:/bin" },
       pid,
     });
@@ -64,7 +65,7 @@ describe("the replaced file starts without the closing copy's descriptors", () =
     try {
       startAppImageAfterExit({
         target: "/bin/sh",
-        args: ["-c", `{ [ -e /dev/fd/9 ] && echo open || echo closed; } > ${marker}`],
+        args: ["-c", `{ [ -e /dev/fd/9 ] && echo open || echo closed; } > ${shellQuote(marker)}`],
         env: { PATH: "/usr/bin:/bin" },
         pid,
         spawnImpl: ((command: string, args: string[], options: SpawnOptions) =>

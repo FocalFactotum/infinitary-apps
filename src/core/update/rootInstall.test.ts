@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { hostEnv } from "../hostEnv";
+import { shellQuote } from "../terminalStep/wrapper";
 import { rootInstallScript } from "./rootInstall";
 
 // #708, reproduced on openSUSE Tumbleweed, Leap 15.6 and Leap 16.0: an rpm
@@ -40,9 +41,9 @@ function installRpm(installers: Partial<Record<"dnf" | "zypper" | "rpm", number>
   ]);
   for (const [name, code] of Object.entries(installers)) {
     stand(name, [
-      `printf '%s\\n' "$@" > ${join(at, `${name}-args`)}`,
+      `printf '%s\\n' "$@" > ${shellQuote(join(at, `${name}-args`))}`,
       'for arg in "$@"; do pkg="$arg"; done',
-      `cp "$pkg" ${join(at, `${name}-installed.rpm`)}`,
+      `cp "$pkg" ${shellQuote(join(at, `${name}-installed.rpm`))}`,
       `exit ${code}`,
     ]);
   }
