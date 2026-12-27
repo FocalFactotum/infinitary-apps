@@ -1,0 +1,9 @@
+{
+  "entries": [],
+  "exclusions": [
+    {
+      "id": "scratch-paths-quoted-in-test-redirects",
+      "reason": "Test fixtures only: the shell commands in two test files now quote their scratch paths, so a folder path with a space writes the files the tests read. No app behavior changes."
+    }
+  ]
+}
