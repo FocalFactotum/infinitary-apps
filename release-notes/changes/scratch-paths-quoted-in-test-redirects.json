@@ -1,0 +1,9 @@
+{
+  "entries": [],
+  "exclusions": [
+    {
+      "id": "scratch-paths-quoted-in-test-redirects",
+      "reason": "Test fixtures only: the shell commands in four test files quote their scratch paths, and the Claude project resources test reads a plugin script's whole path, so a folder name with a space no longer sends a write to the wrong file; nothing in the app changes."
+    }
+  ]
+}

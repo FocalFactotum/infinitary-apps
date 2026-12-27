@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildFseventsdRestartHelper } from "../../../scripts/build-load-supervisor";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { shellWord } from "../devices/shellWord";
 import { hostEnv } from "../hostEnv";
 import {
   fseventsdHelperPath,
@@ -293,7 +294,10 @@ describe.skipIf(process.platform !== "darwin")("the automatic restart's program"
     const root = scratchDir("infinitary-fseventsd-helper-");
     const script = join(root, "job.sh");
     const seen = join(root, "seen");
-    writeFileSync(script, `printf '%s|%s|%s' "$PATH" "\${JOB_SECRET-unset}" "$#" > ${seen}\n`);
+    writeFileSync(
+      script,
+      `printf '%s|%s|%s' "$PATH" "\${JOB_SECRET-unset}" "$#" > ${shellWord(seen)}\n`,
+    );
     const status = spawnSync(
       helper(),
       args.map((arg) => arg.replace("SCRIPT", script)),

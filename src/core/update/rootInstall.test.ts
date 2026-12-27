@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { shellWord } from "../devices/shellWord";
 import { hostEnv } from "../hostEnv";
 import { rootInstallScript } from "./rootInstall";
 
@@ -40,9 +41,9 @@ function installRpm(installers: Partial<Record<"dnf" | "zypper" | "rpm", number>
   ]);
   for (const [name, code] of Object.entries(installers)) {
     stand(name, [
-      `printf '%s\\n' "$@" > ${join(at, `${name}-args`)}`,
+      `printf '%s\\n' "$@" > ${shellWord(join(at, `${name}-args`))}`,
       'for arg in "$@"; do pkg="$arg"; done',
-      `cp "$pkg" ${join(at, `${name}-installed.rpm`)}`,
+      `cp "$pkg" ${shellWord(join(at, `${name}-installed.rpm`))}`,
       `exit ${code}`,
     ]);
   }

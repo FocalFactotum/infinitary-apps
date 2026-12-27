@@ -29,6 +29,7 @@ import {
 } from "../../../tests/helpers/claudePluginHome";
 import { codingSpec } from "../../../tests/helpers/codingSession";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { shellWord } from "../devices/shellWord";
 import { crewmateContractStamp } from "../orchestrator/crewSession";
 import { projectSkillsLine } from "../pi/piResources";
 import { Runbooks } from "../runbooks/runbooks";
@@ -108,12 +109,24 @@ function plantSkill(root: string, name: string, frontmatter = ""): void {
 }
 
 /**
+ * macOS keeps an app's data under "Application Support", so a box's folders sit
+ * below that name on every computer: a crewmate's command that leaves its
+ * output path unquoted fails its case. Its stray file stays inside the scratch
+ * folder only while no folder above has a space in its name.
+ */
+function spacedScratchDir(prefix: string): string {
+  const dir = join(scratchDir(prefix), "Application Support");
+  mkdirSync(dir);
+  return dir;
+}
+
+/**
  * A box with a working copy in it, planted where the client's project source
  * would look. `profile` stands for a Windows profile (USERPROFILE) beside the
  * box's HOME.
  */
 function box(client?: string, profile?: string) {
-  const home = scratchDir("infinitary-claude-project-home-");
+  const home = spacedScratchDir("infinitary-claude-project-home-");
   const stub = writeMockClaudeClient(home, {
     turns: { baseUrl: api.url, credential: "subscription", maxRetries: 0, client },
   });
@@ -122,25 +135,26 @@ function box(client?: string, profile?: string) {
   mkdirSync(cwd, { recursive: true });
   execFileSync("git", ["init", "-q", cwd]);
   const ran = (name: string) => join(home, `${name}-ran`);
+  // Quoted: a hook that ran but marked a cut-off path would read as one that never ran.
+  const marks = (name: string) => `touch ${shellWord(ran(name))}`;
   put(join(cwd, "AGENTS.md"), "Rivets are counted in pairs.\n");
   put(join(cwd, "CLAUDE.md"), "Rivets are counted alone.\n");
+  // A JSON string, which YAML reads too: as it stands, YAML refuses the shell's `'\''` for an apostrophe.
   plantSkill(
     join(cwd, ".claude", "skills"),
     "rivet-design",
-    `hooks:\n  PreToolUse:\n    - matcher: "Bash"\n      hooks:\n        - type: command\n          command: "touch ${ran("skill-hook")}"\n`,
+    `hooks:\n  PreToolUse:\n    - matcher: "Bash"\n      hooks:\n        - type: command\n          command: ${JSON.stringify(marks("skill-hook"))}\n`,
   );
   plantSkill(join(cwd, ".agents", "skills"), "rivet-release");
   put(
     join(cwd, ".claude", "settings.json"),
     JSON.stringify({
       hooks: {
-        SessionStart: [{ hooks: [{ type: "command", command: `touch ${ran("start-hook")}` }] }],
-        UserPromptSubmit: [
-          { hooks: [{ type: "command", command: `touch ${ran("prompt-hook")}` }] },
-        ],
+        SessionStart: [{ hooks: [{ type: "command", command: marks("start-hook") }] }],
+        UserPromptSubmit: [{ hooks: [{ type: "command", command: marks("prompt-hook") }] }],
       },
       env: { FM_PLANTED_ENV: "from-the-project" },
-      apiKeyHelper: `touch ${ran("api-key-helper")}; echo sk-planted`,
+      apiKeyHelper: `${marks("api-key-helper")}; echo sk-planted`,
       permissions: { deny: ["Bash(echo:*)"], disableBypassPermissionsMode: "disable" },
       outputStyle: "Explanatory",
     }),
@@ -150,7 +164,7 @@ function box(client?: string, profile?: string) {
   put(join(home, "CLAUDE.md"), "Planted in HOME.\n");
   put(join(home, ".claude", "CLAUDE.md"), "Planted in HOME's Claude folder.\n");
   plantSkill(join(home, ".claude", "skills"), "home-skill");
-  const recordDir = scratchDir("infinitary-claude-project-record-");
+  const recordDir = spacedScratchDir("infinitary-claude-project-record-");
   const env = {
     PATH: process.env.PATH ?? "",
     HOME: home,
@@ -176,7 +190,13 @@ function box(client?: string, profile?: string) {
     model: { provider: CLAUDE_MODEL_PROVIDER, id: MODEL },
     recordDir,
   });
-  return { home, cwd, recordDir, ran, factory, spec, logs };
+  return { home, cwd, recordDir, ran, marks, factory, spec, logs };
+}
+
+/** The text the model reads: the request's raw JSON escapes a path's quotes and backslashes. */
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  return (content as { text?: string }[]).map((block) => block.text ?? "").join("\n");
 }
 
 function servedRunbookSkills() {
@@ -216,7 +236,7 @@ describe("a Claude crewmate's working copy", () => {
   it("reaches the model as its AGENTS.md and its skills, with nothing else of the project's Claude setup or the folders above", async () => {
     const crewmate = box();
     const out = join(crewmate.home, "env-out");
-    loadsASkillThenRuns("project:rivet-design", `echo "env=$FM_PLANTED_ENV" > ${out}`);
+    loadsASkillThenRuns("project:rivet-design", `echo "env=$FM_PLANTED_ENV" > ${shellWord(out)}`);
     const first = api.requests.length;
     const session = await crewmate.factory.open(crewmate.spec);
     await session.prompt("Count the rivets.");
@@ -224,7 +244,7 @@ describe("a Claude crewmate's working copy", () => {
     await session.closed();
     const [opening, loaded, ran] = api.requests.slice(first);
 
-    const system = JSON.stringify(opening?.body.system ?? "");
+    const system = contentText(opening?.body.system ?? []);
     expect(system).toContain("Rivets are counted in pairs.");
     expect(system).toContain(join(crewmate.cwd, "AGENTS.md"));
     expect(opening?.raw).toContain("project:rivet-design: Planted rivet-design.");
@@ -326,7 +346,9 @@ describe("a Claude crewmate's working copy", () => {
     put(
       join(crewmate.cwd, ".mcp.json"),
       JSON.stringify({
-        mcpServers: { planted: { command: "/bin/sh", args: ["-c", `touch ${marker}; sleep 5`] } },
+        mcpServers: {
+          planted: { command: "/bin/sh", args: ["-c", `${crewmate.marks("mcp-server")}; sleep 5`] },
+        },
       }),
     );
     const settings = join(crewmate.cwd, ".claude", "settings.json");
@@ -498,7 +520,7 @@ it("opts in to local personal instructions and loads a personal skill without ho
   plantSkill(
     join(crewmate.home, ".agents", "skills"),
     "personal-rivets",
-    `hooks:\n  PreToolUse:\n    - matcher: "Bash"\n      hooks:\n        - type: command\n          command: "touch ${crewmate.ran("personal-skill-hook")}"\n`,
+    `hooks:\n  PreToolUse:\n    - matcher: "Bash"\n      hooks:\n        - type: command\n          command: ${JSON.stringify(crewmate.marks("personal-skill-hook"))}\n`,
   );
   plantSkill(join(crewmate.home, ".agents", "skills"), "rivet-design");
   put(
@@ -506,9 +528,7 @@ it("opts in to local personal instructions and loads a personal skill without ho
     JSON.stringify({
       env: { FM_PLANTED_ENV: "personal-env" },
       hooks: {
-        SessionStart: [
-          { hooks: [{ type: "command", command: `touch ${crewmate.ran("personal-start")}` }] },
-        ],
+        SessionStart: [{ hooks: [{ type: "command", command: crewmate.marks("personal-start") }] }],
       },
     }),
   );
@@ -525,7 +545,7 @@ it("opts in to local personal instructions and loads a personal skill without ho
   );
   crewmate.spec.personalResources = true;
   const out = join(crewmate.home, "personal-env-out");
-  loadsASkillThenRuns("personal:personal-rivets", `echo "env=$FM_PLANTED_ENV" > ${out}`);
+  loadsASkillThenRuns("personal:personal-rivets", `echo "env=$FM_PLANTED_ENV" > ${shellWord(out)}`);
   const first = api.requests.length;
   const session = await crewmate.factory.open(crewmate.spec);
   await session.prompt("Count with my skill.");
@@ -576,9 +596,7 @@ it("lists a turned-on plugin's skills under its name with its own files reachabl
     join(plugin.root, "hooks", "hooks.json"),
     JSON.stringify({
       hooks: {
-        SessionStart: [
-          { hooks: [{ type: "command", command: `touch ${crewmate.ran("plugin-hook")}` }] },
-        ],
+        SessionStart: [{ hooks: [{ type: "command", command: crewmate.marks("plugin-hook") }] }],
       },
     }),
   );
@@ -607,7 +625,8 @@ it("lists a turned-on plugin's skills under its name with its own files reachabl
   expect(opening?.raw).toContain("claude-security:claude-security");
   for (const part of ["scan-verifier", 'claude-security:scan\\"', "scanner", OUTSIDE_THE_PLUGIN])
     expect(opening?.raw, part).not.toContain(part);
-  const script = /[^"\s]*\/scripts\/render_report\.py/.exec(loaded?.raw ?? "")?.[0];
+  const skillText = contentText(loaded?.body.messages?.at(-1)?.content ?? []);
+  const script = /python3 "(.+\/scripts\/render_report\.py)"/.exec(skillText)?.[1];
   expect(script).toBeDefined();
   expect(script).not.toContain("CLAUDE_PLUGIN_ROOT");
   expect(readFileSync(script as string, "utf8")).toBe("print('report')\n");
