@@ -701,7 +701,19 @@ describe.runIf(process.platform === "darwin")(
       ).not.toThrow();
       expect(text).not.toContain("\n");
 
-      const { out, code } = await run(text, "yes\n", macUname(), trusting(release));
+      const erase = "\x1b[K";
+      const countsIn = (out: string) =>
+        out
+          .split("\r")
+          .filter((piece) => piece.startsWith(erase))
+          .map((piece) => piece.slice(erase.length).split("\n")[0] ?? "");
+      // The command looks once a second, later on a busy Mac: the last bytes
+      // wait for a count before them.
+      let counted = false;
+      release.holdLast(() => counted);
+      const { out, code } = await run(text, "yes\n", macUname(), trusting(release), (soFar) => {
+        counted = countsIn(soFar).length > 0;
+      });
       expect(code).toBe(0);
       const total = fileSizeWords(release.size);
       expect(shown(out)).toBe(
@@ -713,11 +725,7 @@ describe.runIf(process.platform === "darwin")(
         ].join("\n"),
       );
       // Each count rewrote the one line, toward the release's own size.
-      const erase = "\x1b[K";
-      const counts = out
-        .split("\r")
-        .filter((piece) => piece.startsWith(erase))
-        .map((piece) => piece.slice(erase.length).split("\n")[0] ?? "");
+      const counts = countsIn(out);
       expect(counts.length).toBeGreaterThan(1);
       for (const count of counts) {
         expect(count.startsWith(`${COMMAND_DOWNLOADING} `)).toBe(true);
@@ -1064,6 +1072,76 @@ describe("the command run on a Linux computer", () => {
       expect(at.fetched()).toBe(0);
     },
   );
+
+  // #2413: on a Linux server with a locked keyring, a released copy prints a note
+  // before its version, and the command refused the right version. The note and the
+  // version line are what the published v0.8.23 package printed there (INF-18318).
+  it("joins with an Infinitary installed there that prints a note before its version", async () => {
+    const at = await home({
+      bundle: standInBundle(join(scratchDir("infinitary-command-x-"), "x")),
+    });
+    const invite = await at.invite();
+    const files = linuxFiles();
+    writeFileSync(
+      files.linux.packageBin,
+      packageProgram(VERSION, join(files.record, "joined")).replace(
+        'then echo "Infinitary',
+        'then echo "[keyring] default keyring locked: Chromium uses its basic password store"; echo "Infinitary',
+      ),
+      { mode: 0o755 },
+    );
+    const { out, code } = await run(
+      joinCommand({ ...MAC, link: invite.link, linux: files.linux, update: { x64: UPDATE_LINE } }),
+      "",
+      linuxTools({ dpkg: true, linger: "allowed", record: files.record }),
+    );
+    expect(out).toBe(["Joined (stand-in).", ...afterLogout(ME, true), ""].join("\n"));
+    expect(code).toBe(0);
+    expect(recorded(files.record, "joined")).toEqual(["work", "join", invite.link]);
+    expect(at.fetched()).toBe(0);
+  });
+
+  // #2413: in a container with Docker's defaults the installed copy cannot start, and the
+  // command offered an update that changes nothing. The error is the one the published
+  // v0.8.23 package printed there, exiting 133 (INF-18318).
+  it.each([
+    [
+      "its own error",
+      [
+        "Failed to move to new namespace: PID namespaces supported, Network namespace supported, but failed: errno = Operation not permitted",
+        "[9:1229/080821.901900:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:207] Check failed: . : Invalid argument (22)",
+      ],
+    ],
+    ["that it could not start where it printed nothing", []],
+  ])("stops when the Infinitary installed there cannot start, saying %s", async (_, error) => {
+    const at = await home({
+      bundle: standInBundle(join(scratchDir("infinitary-command-x-"), "x")),
+    });
+    const invite = await at.invite();
+    const files = linuxFiles();
+    writeFileSync(
+      files.linux.packageBin,
+      ["#!/bin/sh", ...error.map((line) => `echo ${shellWord(line)} >&2`), "exit 133", ""].join(
+        "\n",
+      ),
+      { mode: 0o755 },
+    );
+    const { out, code } = await run(
+      joinCommand({ ...MAC, link: invite.link, linux: files.linux, update: { x64: UPDATE_LINE } }),
+      "",
+      linuxTools({ dpkg: true, record: files.record }),
+    );
+    expect(code).toBe(1);
+    expect(out).toBe(
+      [
+        "The Infinitary installed on this computer could not start.",
+        ...(error.length > 0 ? ["It said:", ...error] : []),
+        "Nothing changed on this computer.",
+        "",
+      ].join("\n"),
+    );
+    expect(at.fetched()).toBe(0);
+  });
 
   describe("on Ubuntu 24.04 with no Infinitary", () => {
     /** A home that sends the Ubuntu package it was asked for, and an Ubuntu computer that lacks it. */
