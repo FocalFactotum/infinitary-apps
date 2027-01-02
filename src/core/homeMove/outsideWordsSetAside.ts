@@ -2,7 +2,6 @@ import { lstat, readFile, utimes } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { SET_ASIDE_WORDS_ORDER, setAsideWordsOrders } from "@shared/outsideWordsSetAside";
-import { HANDOVER_FILE_NAME } from "@shared/work";
 import { z } from "zod";
 import { writePrivate } from "../devices/identity";
 import { kindAt } from "../files/noFollow";
@@ -11,7 +10,7 @@ import {
   dueRule,
   FIRSTMATE_READER,
   type OutsideDue,
-  removeSavedFiles,
+  removeNamedFiles,
   sessionIdsIn,
   taskWordFiles,
   writeDueOutsideData,
@@ -120,23 +119,6 @@ export class SetAsideWords {
     return next;
   }
 
-  /**
-   * Removes files from outside, by kept name, from each set-aside copy of a
-   * task's hand-over folder, and answers those a copy still holds, such as
-   * one open in another program on Windows.
-   */
-  async deleteFiles(taskId: string, files: readonly string[]): Promise<string[]> {
-    const stays = new Set<string>();
-    for (const task of await setAsideTasks(this.homeData)) {
-      if (task.taskId !== taskId) continue;
-      for (const { file, error } of await removeSavedFiles(handedOverIn(task.dir), files)) {
-        stays.add(file);
-        this.fault(taskId, error);
-      }
-    }
-    return [...stays];
-  }
-
   private fault(taskId: string, error: unknown): void {
     this.log(`[outside-data] a set-aside folder of ${taskId}: ${said(error)}`);
   }
@@ -178,9 +160,6 @@ async function factsOf(files: readonly string[]): Promise<Omit<FolderRead, "left
   return { files: files.length, bytes, newest };
 }
 
-/** The kept names of saved files that words from outside name, as an answer that saved one does. */
-const NAMED_FILES = new RegExp(HANDOVER_FILE_NAME.source.slice(1, -1), "g");
-
 async function readFolder(
   folder: SetAsideTask | SetAsideRecord,
   due: OutsideDue,
@@ -212,16 +191,12 @@ async function readFolder(
     return { read: last, changed: false, unread: [] };
   const rule = { ...dueRule(due.kinds), noWriter: true };
   const left: Record<string, number> = {};
-  const saved = new Set<string>();
   const noting: typeof rule = {
     ...rule,
-    due: (label, at, words) => {
-      if (!rule.due(label, at)) {
-        if (until.has(label)) left[label] = Math.min(at, left[label] ?? at);
-        return false;
-      }
-      for (const [name] of words?.matchAll(NAMED_FILES) ?? []) saved.add(name);
-      return true;
+    due: (label, at) => {
+      if (rule.due(label, at)) return true;
+      if (until.has(label)) left[label] = Math.min(at, left[label] ?? at);
+      return false;
     },
   };
   const unread: string[] = [];
@@ -252,14 +227,10 @@ async function readFolder(
   }
   const spared = client.live(sessions, taskId);
   const cleaned = sessions.filter((session) => !spared.includes(session));
-  const files = [...kept, ...(await client.of(cleaned, taskId))];
+  const files = [...kept, ...(await client.of(cleaned))];
   const found = await dueAmong(files, noting, due.legacy);
   unread.push(...found.unread);
-  // Before the words that name them go, so a file that could not be removed is named again by the next pass.
-  if (taskId !== undefined) {
-    const [stays] = await removeSavedFiles(handedOverIn(dir), [...saved]);
-    if (stays) throw stays.error;
-  }
+  if (taskId !== undefined) await removeNamedFiles(handedOverIn(dir), found.named);
   if (found.due.length > 0) {
     // A first mate can come back, or a task run here again, while the folder is read.
     const taken = () => client.taken(cleaned, taskId);
@@ -297,8 +268,8 @@ async function keepingTimes<T>(dir: string, run: () => Promise<T>): Promise<T> {
 
 /**
  * Whether the folders set aside beside this work folder are the work run's to
- * clean and to check (`setAsideOnWork`): a first mate that lives there has its
- * own app do it, and one arriving is moving them now.
+ * clean and to check (`setAsideOnWork`). An arriving first mate is moving
+ * those folders; a resident first mate owns their explicit removal.
  */
 export function cleansSetAside(workDir: string): boolean {
   return (

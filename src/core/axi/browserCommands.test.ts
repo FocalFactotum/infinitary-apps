@@ -2,13 +2,11 @@ import { decode } from "@toon-format/toon";
 import { afterEach, describe, expect, it } from "vitest";
 import { UNKNOWN_OUTCOME_WORDS } from "../../shared/taskBrowser";
 import type { BrowserAnswer } from "../browser/crewmateCommands";
-import { withAppToolWords } from "./appToolWords";
 import {
   BROWSER_COMMANDS,
   BROWSER_RULES,
   type BrowserConnection,
   browserAxi,
-  browserRules,
 } from "./browserCommands";
 import { runTaskAxiCli } from "./cli";
 import type { BrowserReply } from "./protocol";
@@ -100,6 +98,16 @@ describe("infinitary-browser-axi's commands", () => {
     [["fill", "@g3:e1", "Sam", "Lee"], "act", { action: "set", ref: "g3:e1", text: "Sam Lee" }],
     [["fill", "@g3:e1", ""], "act", { action: "set", ref: "g3:e1", text: "" }],
     [
+      ["typeat", "@g3:e1", "@Ama"],
+      "act",
+      { action: "type", ref: "g3:e1", text: "@Ama", at: "cursor" },
+    ],
+    [
+      ["typeat", "@g3:e1", " please look"],
+      "act",
+      { action: "type", ref: "g3:e1", text: " please look", at: "cursor" },
+    ],
+    [
       ["fillform", "@g3:e1=Ada Lovelace", "@g3:e2=a=b", "@g3:e3="],
       "act",
       {
@@ -151,6 +159,9 @@ describe("infinitary-browser-axi's commands", () => {
     ["drag", "@g3:e1"],
     ["fill", "@g3:e1"],
     ["fillform", "@g3:e1"],
+    ["typeat", "@Ama"],
+    ["typeat", "@g3:e1"],
+    ["typeat", "@g3:e1", ""],
     ["upload"],
     ["press", "Explode"],
     ["scroll", "sideways"],
@@ -174,6 +185,8 @@ describe("infinitary-browser-axi's commands", () => {
   // The approved design (rev-10), with the captain's choice on INF-1454 that a
   // crewmate attaches a file a page asked for from its own working copy, and
   // INF-4585's that it takes back its own request for the captain's help.
+  // Issue #2335 adds `typeat`, which names its field; typing into whatever
+  // has the focus stays out.
   it("offers exactly the approved commands, and nothing that runs script, answers a dialog, emulates, profiles or updates", async () => {
     expect(Object.keys(BROWSER_COMMANDS).sort()).toEqual(
       [
@@ -196,6 +209,7 @@ describe("infinitary-browser-axi's commands", () => {
         "selectpage",
         "snapshot",
         "stop",
+        "typeat",
         "upload",
         "wait",
         "withdraw",
@@ -250,19 +264,13 @@ describe("infinitary-browser-axi's commands", () => {
     // The payment rule rides the help of each command that presses.
     expect((await run(["click", "--help"])).stdout).toContain(BROWSER_RULES.payment);
     expect((await run(["press", "--help"])).stdout).toContain(BROWSER_RULES.payment);
-    // Under commands mode, browser rules in open, click and press name the bridged command.
-    const cmdRules = browserRules("commands");
-    const cmdOpen = await withAppToolWords("commands", () =>
-      run(["open", "https://shop.example/"]),
-    );
-    expect(cmdOpen.stdout).toContain(cmdRules.signIn);
-    expect(cmdOpen.stdout).not.toContain("emit_card");
-    const cmdClick = await withAppToolWords("commands", () => run(["click", "--help"]));
-    expect(cmdClick.stdout).toContain(cmdRules.payment);
-    expect(cmdClick.stdout).not.toContain("emit_card");
-    const cmdPress = await withAppToolWords("commands", () => run(["press", "--help"]));
-    expect(cmdPress.stdout).toContain(cmdRules.payment);
-    expect(cmdPress.stdout).not.toContain("emit_card");
+    // The rules name the command that shows a card, never the tool it runs.
+    for (const argv of [
+      ["open", "https://shop.example/"],
+      ["click", "--help"],
+      ["press", "--help"],
+    ])
+      expect((await run(argv)).stdout, argv.join(" ")).not.toContain("emit_card");
     // What a purchase review names rides beside it (docs/task-browser.md, "A
     // final submission"), read only by a crewmate whose work reaches a purchase.
     for (const command of ["click", "press"]) {

@@ -145,14 +145,16 @@ function writeStops(taskFolder: string, file: TaskStopsFile): void {
 }
 
 /**
- * Takes every stop, newest first, and empties them from the file: each runs
- * once, and a close asked again finds none left to run. The keeps stay for
- * `takeKeeps`.
+ * Takes every stop that runs in a container (`inside`), or every other one,
+ * newest first, and empties them from the file: each runs once, and a close
+ * asked again finds none left to run. The keeps stay for `takeKeeps`.
  */
-export function takeStops(taskFolder: string): TaskStop[] {
+export function takeStops(taskFolder: string, which: { inside: boolean }): TaskStop[] {
   const file = readStops(taskFolder);
-  if (file.stops.length > 0) writeStops(taskFolder, { ...file, stops: [] });
-  return [...file.stops].reverse();
+  const taken = file.stops.filter((stop) => Boolean(stop.inside) === which.inside);
+  if (taken.length > 0)
+    writeStops(taskFolder, { ...file, stops: file.stops.filter((stop) => !taken.includes(stop)) });
+  return taken.reverse();
 }
 
 /** Takes every keep, newest first, and empties them from the file, so a close asked again takes none. */
@@ -161,6 +163,32 @@ export function takeKeeps(taskFolder: string): TaskKeep[] {
   const keeps = file.keeps ?? [];
   if (keeps.length > 0) writeStops(taskFolder, { next: file.next, stops: file.stops });
   return [...keeps].reverse();
+}
+
+/**
+ * Marks each of the task's stops that runs on the computer and carries no
+ * task's branches yet with `branches`, the ones this task created through
+ * that computer's git endpoint, so every later run of it, after a hand-over
+ * or in a cleanup look, gets a key that deletes only those. A stop handed
+ * on from another task keeps that task's.
+ */
+export function stampGitBranches(
+  taskFolder: string,
+  task: string,
+  branches: Readonly<Record<string, readonly string[]>>,
+): void {
+  const file = readStops(taskFolder);
+  if (!file.stops.some((stop) => !stop.inside && !stop.git)) return;
+  const git = {
+    task,
+    branches: Object.fromEntries(
+      Object.entries(branches).map(([repo, names]) => [repo, [...names]]),
+    ),
+  };
+  writeStops(taskFolder, {
+    ...file,
+    stops: file.stops.map((stop) => (stop.inside || stop.git ? stop : { ...stop, git })),
+  });
 }
 
 /**
@@ -218,13 +246,15 @@ export function keepsThere(granted: boolean | undefined): KeepsHere {
 /**
  * The task command's view of one task's stops, in its folder, and of what
  * finished tasks left on this computer (`here`), which a cleanup look acts
- * on after the captain's pick.
+ * on after the captain's pick. `inside` marks the stops of a task whose
+ * commands run in a container.
  */
 export function taskStopsCommand(
   taskFolder: string,
   now: () => number,
   here?: LeftBehindHere,
   keepsHere?: KeepsHere,
+  inside = false,
 ): TaskStopsCommand {
   return {
     ...(here
@@ -269,6 +299,7 @@ export function taskStopsCommand(
         command: command.data,
         ...(input.cwd ? { cwd: input.cwd } : {}),
         at: now(),
+        ...(inside ? { inside: true as const } : {}),
       };
       writeStops(taskFolder, { ...file, next: file.next + 1, stops: [...file.stops, stop] });
       return { added: stop, stops: [...file.stops, stop], keeps: file.keeps ?? [] };

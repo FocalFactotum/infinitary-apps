@@ -17,7 +17,8 @@ import type {
   BrowserNavigateInput,
 } from "./crewmateCommands";
 import type { KeptPages } from "./keptPages";
-import type { AnswerProbe } from "./pageAnswers";
+import type { OwnChromeChoice } from "./ownChrome";
+import type { AnswerProbe, InsideLoopback } from "./pageAnswers";
 import type { PagePicture } from "./pagePictures";
 import type { PageStarts } from "./pageStarts";
 import type { ProjectServer } from "./projectServer";
@@ -41,6 +42,8 @@ export type TaskBrowsersOptions = {
   host: HostTaskBrowser;
   /** The effective policy of this browser’s home and the computer where it runs. */
   disabled?: () => boolean;
+  /** What the person chose about their own Chrome; with none, or a host with no way there, no task opens in it. */
+  ownChrome?: OwnChromeChoice;
   /**
    * Whether the task's administrator turned off the built-in engine (the
    * managed policy key `disableBuiltInBrowserEngine` in the task's effective
@@ -121,6 +124,11 @@ export type TaskBrowsersOptions = {
   kept?: KeptPages;
   /** Tries a loopback port, as this computer; the real connection attempt when absent. */
   probe?: AnswerProbe;
+  /**
+   * The loopback of a task's container, which its pages reach in place of
+   * this computer's; none for a task in a working copy.
+   */
+  inside?: (taskId: string) => Promise<InsideLoopback | undefined>;
   /**
    * Nothing answers at the loopback address the captain opened a task's
    * page on, and he waits there (docs/task-browser.md, "When nothing

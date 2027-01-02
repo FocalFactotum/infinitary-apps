@@ -1,6 +1,7 @@
 import { currentCheckStatus } from "@shared/checkSnapshot";
 import { CONTRIBUTION_MERGE_REFUSAL } from "@shared/contributions";
 import { forgeOf, hasChangeRequests } from "@shared/forge";
+import { pullIsTheirs } from "@shared/forgeAccounts";
 import { overridePasses, softHoldWords } from "@shared/holds";
 import { englishOf, type Said, said, saidPart, saidPartSchema } from "@shared/i18n/said";
 import {
@@ -18,7 +19,7 @@ import {
 import { type PullReview, reviewHolds, reviewWho } from "@shared/pullReview";
 import { deliveryForRecord, opensPullRequest, type RepoView } from "@shared/repos";
 import { branchWorkGoesInto, resolvedWorkBranch } from "@shared/workingBranch";
-import { appTool, seatWords } from "../axi/appToolWords";
+import { appTool, inSeatCommands } from "../axi/appToolWords";
 import {
   BATCH_WAITING_WORDS,
   type Forge,
@@ -34,12 +35,14 @@ import {
   whichIs,
 } from "../forge";
 import { wayToSend } from "../forge/mergeWays";
+import { failureWithBlock } from "../forge/projectBlocks";
 import { type MergeSend, sendMerge } from "../forge/sendMerge";
 import { currentChange, storyNumberOf } from "../storage/changeProjection";
 import { mergeResult } from "../storage/mergeReceipt";
 import type { QueueApprovalRemoval, TaskRecord } from "../storage/taskRecords";
 import type { SettleRefusal } from "../tasks/taskGraph";
-import { batchPlaceAttempt, heldInLine } from "./batchPlaceAttempt";
+import { batchChange, stackedOn, tryEarly } from "./batchEntry";
+import { batchPlaceAttempt, heldInLine, waitsItsTurn } from "./batchPlaceAttempt";
 import { branchCheckTarget } from "./branchCheckException";
 import type { ChangeChecks } from "./changeChecks";
 import {
@@ -48,7 +51,7 @@ import {
   numberLabel,
   projectOf,
 } from "./changeContext";
-import { UNPUSHED_COMMITS_KEPT, unpushedCommits } from "./checkedOutHead";
+import { lastUnpushed, UNPUSHED_COMMITS_KEPT, unpushedCommits } from "./checkedOutHead";
 import { draftMergeHoldWords, mergeHandoff } from "./draftHandoff";
 import { candidateHead, standingAuthorization } from "./mergeAuthorization";
 import { type MergedStory, mergedStoryOf } from "./mergedStory";
@@ -68,7 +71,7 @@ import {
 } from "./mergeHostState";
 import { approvalOwner, mergeApprover } from "./mergeIssuerWords";
 import {
-  type DecisionsHold,
+  type GateHold,
   guidanceOutcome,
   type LastLookRefusal,
   type MergeBoundary,
@@ -78,6 +81,7 @@ import {
   reasonOf,
   withdrawnOutcome,
 } from "./mergeOutcome";
+import { goesElsewhere, isOwnRequest, mergeElsewhereWords } from "./otherBranch";
 import { approveOnce } from "./outsideApproval";
 import {
   pinnedRequestRepo,
@@ -86,8 +90,7 @@ import {
   savedRequestAtRepo,
 } from "./publicationRepo";
 import { carryPassedReview, taskChangeReader } from "./reviewCarry";
-import { sendForReview } from "./reviewDraftSend";
-import { admittedStack } from "./stackApproval";
+import { clickPassesReview, sendForReview } from "./reviewDraftSend";
 import { taskContributesUpstream } from "./workShape";
 
 export {
@@ -142,15 +145,15 @@ export type MergeAttempt = PrOutcome & {
  */
 export class MergeWithdrawn extends ForgeError {
   readonly refusal?: SettleRefusal;
-  /** The captain's answer holds it, so it waits on `decisions` rather than ending as withdrawn. */
-  readonly held?: DecisionsHold;
+  /** A hold that ends without a new version, so the merge waits on it rather than ending as withdrawn. */
+  readonly held?: GateHold;
   constructor(
     why: LastLookRefusal,
     readonly stop: "withdrawn" | "guidance" | "outcome" = "withdrawn",
   ) {
     super("refused", typeof why === "string" ? why : why.text, true);
     if (typeof why !== "string") {
-      if ("decisions" in why) this.held = why;
+      if ("wait" in why) this.held = why;
       else this.refusal = why;
     }
     this.name = "MergeWithdrawn";
@@ -217,7 +220,7 @@ function greenApartFromConflict(delivery: Parameters<typeof currentCheckStatus>[
 
 function storyHeld(caught: unknown): never {
   const message = caught instanceof Error ? caught.message : String(caught);
-  throw new Error(`${message} ${seatWords(softHoldWords("story", "firstmate"))}`);
+  throw new Error(`${message} ${inSeatCommands(softHoldWords("story", "firstmate"))}`);
 }
 
 /**
@@ -314,9 +317,9 @@ export class ChangeMerge {
   ): Promise<MergeAttempt> {
     const batched = await this.mergeInBatch(taskId, guard, boundary);
     if (batched) return batched;
-    // A reviewed outside pull request its review put in the next batch reads its place there.
+    // A reviewed pull request its review put in the next batch reads its place there.
     const target = this.options.tasks.get(taskId)?.delivery?.checkTarget;
-    if (target?.batch && isForkReview(target)) {
+    if (target?.batch) {
       if (!guard)
         return {
           ok: false,
@@ -375,6 +378,17 @@ export class ChangeMerge {
         };
       }
     }
+    // Every merge reads where the task's own request goes, a project that merges by itself included:
+    // the host can move an open request onto another branch after it was approved.
+    const task = this.options.tasks.get(taskId);
+    const elsewhere =
+      task && checked && !target?.repoId && isOwnRequest(task, checked.change)
+        ? goesElsewhere(task, { ...checked.change, head: checked.change.headSha })
+        : undefined;
+    if (checked && elsewhere) {
+      const words = mergeElsewhereWords(elsewhere, checked.forge.label(checked.change));
+      return { ok: false, text: inSeatCommands(words.text), ...reasonOf(words.said) };
+    }
     // Every merge reads it, an unapproved one sent on the captain's words included.
     const unpushed =
       checked && (await this.unpushedPast(taskId, guard?.head ?? checked.change.headSha, guard));
@@ -420,6 +434,18 @@ export class ChangeMerge {
         : undefined;
     if (sent === "sent") return this.mergeOnce(taskId, guard, boundary, settle, previousSend);
     if (sent) return sent;
+    // An approval the project asks for is read before every merge, the
+    // captain's own click included, since the host may hold nothing for it, or
+    // let an administrator's sign-in past the review it requires;
+    // one that said to merge without it goes to the host as before.
+    const readsFirst =
+      guard?.unattended ||
+      boundary?.unattended ||
+      settle ||
+      checked?.forge.mergeNamesNoVersion ||
+      (checked?.change.number !== undefined &&
+        !guard?.withoutApproval &&
+        this.context.needsProjectReview(taskId, guard?.prNumber ?? checked.change.number));
     // Actual check results are a soft hold: the captain's override on
     // the checks passes them at the version it covers. GitHub's own rules
     // still decide whether it merges.
@@ -443,12 +469,7 @@ export class ChangeMerge {
     // while it conflicts (#544). The captain's own click with checks
     // otherwise passed still goes to the host, whose refusal names the
     // conflict in its own words.
-    if (
-      checked &&
-      status.conflict &&
-      (guard?.unattended || boundary?.unattended || settle || checked.forge.mergeNamesNoVersion)
-    )
-      return conflictStop(checked.forge, status.text);
+    if (checked && status.conflict && readsFirst) return conflictStop(checked.forge, status.text);
     const green =
       reading?.overall === "green" ||
       (checked !== undefined &&
@@ -466,7 +487,7 @@ export class ChangeMerge {
       const reason = englishOf(plainSaid);
       return {
         ok: false,
-        text: `Cannot merge yet - ${reason}. ${status.text}${unfinished ? ` ${seatWords(softHoldWords("checks", "firstmate"))}` : ""}`,
+        text: `Cannot merge yet - ${reason}. ${status.text}${unfinished ? ` ${inSeatCommands(softHoldWords("checks", "firstmate"))}` : ""}`,
         notGreen: true,
         ...(guard ? { stop: "checks" as const } : {}),
         plain: reason,
@@ -514,16 +535,14 @@ export class ChangeMerge {
       }
       // A merge the host runs on the captain's kept approval goes only where
       // the host itself says the change may merge now: the app never leans on
-      // a sign-in that could bypass the branch's rules (FI3-304 section 4).
+      // a sign-in that could bypass the branch's rules (FI3-304 section 4),
+      // but for the one click `clickPassesReview` names.
       // Guidance is read after the carry, so a newer word during that wait
       // still stops the merge.
       // A host whose merge names no version is read this way on every merge,
       // the captain's own click included: its merge would not hold to the
       // version or, for an owner's sign-in, to the branch's rules.
-      if (
-        hasChangeRequests(forge.kind) &&
-        (guard?.unattended || boundary?.unattended || settle || forge.mergeNamesNoVersion)
-      ) {
+      if (hasChangeRequests(forge.kind) && readsFirst) {
         if (change.number === undefined)
           return {
             ok: false,
@@ -533,7 +552,7 @@ export class ChangeMerge {
         const number = guard?.prNumber ?? change.number;
         const head = guard?.head ?? change.headSha;
         const { pull } = await readDecided(
-          () => this.context.pullOf(forge, number),
+          () => this.context.readPull(taskId, forge, number),
           head,
           settle ? UNDECIDED_REREAD_MS : [],
         );
@@ -542,7 +561,13 @@ export class ChangeMerge {
         if (pull.merged) return alreadyMerged(forge, pull, head, previousAttempt());
         this.checks.observeReview(taskId, pull);
         const kept = this.options.tasks.get(taskId)?.delivery?.pullReview;
-        const held = readinessStop(forge, pull, { head }, kept);
+        const held = readinessStop(
+          forge,
+          pull,
+          { head, ...(guard?.withoutApproval ? { withoutApproval: true } : {}) },
+          kept,
+          clickPassesReview(this.options.tasks.get(taskId)?.delivery?.reviewDraft, guard, head),
+        );
         if (held) return held;
       }
       // The review this merge's own checks read just now, not the one the card
@@ -550,7 +575,9 @@ export class ChangeMerge {
       // it, so an approval since, or a read the host could not answer, gives
       // the plain line (INF-8780 f18).
       const skippedReview =
-        reviewHolds(checked.review) && checked.review?.signInMaySkip ? checked.review : undefined;
+        reviewHolds(checked.review) && checked.review?.signInMaySkip && !checked.review.projectRule
+          ? checked.review
+          : undefined;
       // The change's saved story, the same way a continuing merge reads it.
       // A saved-story card names no review: its ordinary merge still reads
       // the selected fork by number and uses the crew's title, not the
@@ -581,10 +608,10 @@ export class ChangeMerge {
           assertBranchStoryAddress(destination, this.context.approvedOrigin(taskId));
         }
       }
-      if (fork?.batch && guard) {
+      if (target?.batch && target.branch === change.branch && guard) {
         const lined = await this.outsideInLine(
           taskId,
-          fork,
+          target,
           forge,
           publishedChange,
           guard,
@@ -653,7 +680,7 @@ export class ChangeMerge {
         };
       return withdrawnOutcome(caught.refusal ?? caught.held ?? caught.message);
     }
-    const message = caught instanceof Error ? caught.message : String(caught);
+    const message = await failureWithBlock(forge, caught);
     const repoId = this.options.tasks.get(taskId)?.repoId;
 
     const stop = guard ? await this.refusalStop(forge, guard, caught, message, taskId) : undefined;
@@ -687,10 +714,11 @@ export class ChangeMerge {
     guard: MergeGuard | undefined,
   ): Promise<MergeAttempt | undefined> {
     const record = this.options.tasks.get(taskId);
-    const unpushed = record
+    const read = record
       ? await unpushedCommits(record, head, { unpushed: this.options.unpushed })
       : undefined;
-    // A computer that cannot say (null) holds no merge, as a missing reading never has.
+    // Where nothing can say (null), the last reading of this version stands; without one, nothing holds.
+    const unpushed = read === null && record ? lastUnpushed(record, head) : read;
     if (!unpushed) return undefined;
     const count = unpushed.commits.length;
     const commits =
@@ -728,6 +756,7 @@ export class ChangeMerge {
     const located = repo ? this.context.locate(taskId) : undefined;
     if (!batches || !repo || !located || "said" in located) return undefined;
     const { forge } = located;
+    const entry = { tasks: this.options.tasks, context: this.context };
     if (!guard)
       return {
         ok: false,
@@ -787,9 +816,11 @@ export class ChangeMerge {
             : "settleHoldChecksUnfinished",
       );
       const reason = englishOf(plainSaid);
+      if (checked && status.recorded && reading?.overall === "pending")
+        await tryEarly(entry, taskId, repo, located, checked.change, guard, boundary);
       return {
         ok: false,
-        text: `Cannot merge yet - ${reason}. ${status.text}${unfinished ? ` ${seatWords(softHoldWords("checks", "firstmate"))}` : ""}`,
+        text: `Cannot merge yet - ${reason}. ${status.text}${unfinished ? ` ${inSeatCommands(softHoldWords("checks", "firstmate"))}` : ""}`,
         notGreen: true,
         stop: "checks",
         plain: reason,
@@ -854,20 +885,11 @@ export class ChangeMerge {
           head: change.headSha,
           read: taskChangeReader(this.options, fresh),
         });
-      // A stacked pull request joins the combine only once that branch's work is in.
-      const work = located.repo?.workingBranch;
-      const into = await resolvedWorkBranch(work, () => forge.defaultBranch());
-      const stacked =
-        change.number !== undefined && change.base && change.base !== into
-          ? change.base
-          : undefined;
-      // A part built on an earlier part's approved version waits in line
-      // behind it until that work is in (docs/task-graph.md, "A part that
-      // starts at approval"), and keeps naming it once it merged, so the
-      // combine carries only the part's own difference from it (INF-6854).
-      const builtOn = stacked ? undefined : this.options.tasks.graph.startedOn(fresh);
+      const stacked = await stackedOn(located, change);
       const held = guard.held?.();
       if (held) return guidanceOutcome(held);
+      const turn = waitsItsTurn(batches.placeOf(repo.id, taskId), undefined);
+      if (turn) return turn;
       // The settle's own last look follows the approval's, as before a merge
       // request, so the decisions hold stops a merge the captain did not
       // click before its change goes in line.
@@ -875,31 +897,10 @@ export class ChangeMerge {
         guard.beforeDispatch(change.headSha, true) ??
         boundary?.beforeDispatch(change.headSha, true);
       if (withdrawn) return withdrawnOutcome(withdrawn);
-      const admitted =
-        !stacked && !heldBase && rangeBase
-          ? admittedStack(
-              this.options.tasks,
-              this.options.tasks.get(taskId),
-              repo,
-              change.branch,
-              change.headSha,
-              rangeBase,
-            )
-          : undefined;
-      await batches.enqueue(repo.id, {
-        ...(admitted ? { admission: admitted } : {}),
-        taskId,
-        branch: change.branch,
-        head: change.headSha,
-        ...commit,
-        // The line keeps the order of the approvals, not of the runs that carry them here.
-        at: guard.approvedAt ?? this.context.now(),
-        ...(change.number !== undefined ? { number: change.number } : {}),
-        ...(stacked ? { base: stacked } : {}),
-        ...(builtOn ? { base: builtOn.branch, after: builtOn.task.id } : {}),
-        // The held version this approval verified the fix on goes with its repair as it enters the line.
-        ...(heldBase ? { heldBase } : {}),
-      });
+      await batches.enqueue(
+        repo.id,
+        batchChange(entry, taskId, repo, change, guard, { heldBase, rangeBase, stacked }, commit),
+      );
       // The reading now carries the change's place in the batch, so the
       // check watch follows it and wakes its crewmate if the batch fails it.
       await this.checks.run(taskId).catch(() => {});
@@ -933,7 +934,7 @@ export class ChangeMerge {
         stop: "queue",
       };
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : String(caught);
+      const message = await failureWithBlock(forge, caught);
       return {
         ok: false,
         text: `Cannot merge: ${message}`,
@@ -947,7 +948,7 @@ export class ChangeMerge {
   }
 
   /**
-   * An outside pull request's place in the project's batch at the approved
+   * A reviewed pull request's place in the project's batch at the approved
    * version (docs/forge.md, "An outside pull request in a batch"): merged
    * with the batch; waiting, left out,
    * sent back or failed, as a change of the person's own reads it. Undefined
@@ -986,13 +987,16 @@ export class ChangeMerge {
   }
 
   /**
-   * The captain's click on an outside pull request that joins the next batch
+   * The captain's click on a reviewed pull request that joins the next batch
    * (docs/forge.md, "An outside pull request in a batch"), once every gate a
    * merge alone passes has passed: the project's rules are read again, the
    * last look before anything goes out runs, then one approving review goes
    * to the pull request at the approved version and the version goes in
-   * line, carrying the crew's story words. Nothing is merged now. Undefined
-   * when the project no longer allows a merge commit: it merges alone.
+   * line, carrying the crew's story words. One on a branch of the project
+   * gets that review only when someone else opened it, since a host refuses
+   * an author's approval of their own, and only on the captain's click,
+   * never on an approval the app gave itself. Nothing is merged now.
+   * Undefined when the project no longer allows a merge commit: it merges alone.
    */
   async outsideInLine(
     taskId: string,
@@ -1013,12 +1017,20 @@ export class ChangeMerge {
     // last look after the approval's, as mergeInBatch reads them before a change goes in line.
     const held = guard.held?.();
     if (held) return guidanceOutcome(held);
+    const turn = waitsItsTurn(batches.placeOf(repo.id, taskId), review.number);
+    if (turn) return turn;
     const withdrawn =
       guard.beforeDispatch(change.headSha, true) ?? boundary?.beforeDispatch(change.headSha, true);
     if (withdrawn) return withdrawnOutcome(withdrawn);
-    await approveOnce(this.options.tasks, taskId, review, forge, change.headSha, () =>
-      this.context.now(),
-    );
+    const fork = isForkReview(review);
+    if (
+      fork ||
+      (guard.issuer === "captain" &&
+        pullIsTheirs(review.author, review.host, this.options.forgeAccounts?.(review.host) ?? []))
+    )
+      await approveOnce(this.options.tasks, taskId, review, forge, change.headSha, () =>
+        this.context.now(),
+      );
     await batches.enqueue(repo.id, {
       taskId,
       branch: change.branch,
@@ -1029,6 +1041,7 @@ export class ChangeMerge {
       at: guard.approvedAt ?? this.context.now(),
       number: review.number,
       fork: review.headRepo ?? "",
+      ...(fork ? {} : { projectBranch: true as const }),
     });
     // As for a change of the person's own: the reading now carries its place in the batch, so
     // the check watch follows it and wakes the review's crewmate if the batch fails it.
@@ -1174,7 +1187,7 @@ export class ChangeMerge {
    * and open batch, which combines again without it (docs/forge.md,
    * "Batches of your own"). A change that merges as its own pull request
    * holds no place to remove, and a merge already sent cannot be undone.
-   * An outside pull request in line is the contributor's branch, not the
+   * A reviewed pull request in line is its author's branch, not the
    * task's, so it is found by the reviewed version it holds there
    * (docs/forge.md, "An outside pull request in a batch").
    */
@@ -1235,7 +1248,13 @@ export class ChangeMerge {
     if (!own) return undefined;
     const forge = this.options.forgeFor(own);
     if (!forge.pull) return undefined;
-    const pull = await this.context.pullOf(forge, prNumber);
+    const pull = await this.checks.readContributionMerge(
+      record,
+      forge,
+      { number: prNumber, origin: own.origin },
+      () => this.context.pullOf(forge, prNumber),
+    );
+    if (!pull) return undefined;
     // A merge the host took and had not confirmed, still open: the host's
     // own word on that merge says whether it failed.
     if (!mergeTask || pull.state !== "open" || pull.merged) return pull;
@@ -1531,7 +1550,10 @@ export class ChangeMerge {
     if (
       outcome.ok ||
       (outcome.stop !== "protected" && outcome.stop !== "review") ||
-      guard?.prNumber === undefined
+      guard?.prNumber === undefined ||
+      // Only a host's rules can be skipped there; the project's own have their button.
+      (outcome.stop === "review" &&
+        this.options.tasks.get(taskId)?.delivery?.pullReview?.projectRule)
     )
       return outcome;
     const skip = await this.protectedSkip(taskId, guard.prNumber, guard.head, on);
@@ -1603,7 +1625,10 @@ export class ChangeMerge {
     }
     try {
       if (guard.prNumber !== undefined) {
-        const pull = await this.context.pullOf(forge, guard.prNumber);
+        const pull =
+          taskId === undefined
+            ? await this.context.pullOf(forge, guard.prNumber)
+            : await this.context.readPull(taskId, forge, guard.prNumber);
         if (taskId !== undefined) this.checks.observeReview(taskId, pull);
         const kept =
           taskId === undefined ? undefined : this.options.tasks.get(taskId)?.delivery?.pullReview;
@@ -1677,7 +1702,8 @@ export class ChangeMerge {
    * Discard's counterpart to merge: best-effort close of the task's open
    * change where the project lives without putting it in, so an abandoned
    * task never leaves one open behind it. Every "nothing to do" edge (no
-   * branch, no change on the record, local-only, the folder already gone,
+   * branch, no change on the record, local-only with no pull request kept
+   * from before its delivery moved, the folder already gone,
    * no open change) is silent success; only a forge failure once a change
    * is found is reported. A task that never opened a change asks the host
    * nothing at all: its record is where the host learns of one
@@ -1693,7 +1719,7 @@ export class ChangeMerge {
       return { ok: true, text: "" };
     }
     // The task's own branch: a change it opened elsewhere stays as it is.
-    const located = this.context.locate(record.id, "check", "own");
+    const located = this.context.locate(record.id, "close", "own");
     if ("said" in located) return { ok: true, text: "" };
     const { forge, branch } = located;
     try {

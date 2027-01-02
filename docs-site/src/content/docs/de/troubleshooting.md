@@ -9,6 +9,7 @@ Jedes Problem unten beginnt mit den Worten, die Infinitary dir zeigt.
 
 Warte, solange der Schritt wechselt. Nach 30 Sekunden beim selben Schritt oder insgesamt 3 Minuten kannst du einen Neustart versuchen. Hilft das nicht, wähle „Hier starten“.
 Wenn das Fenster nach dem Start eine abgelehnte lokale Verbindung meldet, prüfe, ob deine Sicherheitssoftware lokale Verbindungen für Infinitary zulässt.
+Sagt dieses Fenster auf einem Mac, dass dein erster Offizier nicht im Hintergrund weiterlaufen konnte, drück „Hier starten“, um ihn in diesem Fenster auszuführen. Öffne dann Systemeinstellungen › Allgemein › Anmeldeobjekte und schalte Infinitary ein, falls es ausgeschaltet ist. Es kann dort als Infinitary Labs, Inc. stehen.
 
 „Details kopieren“ enthält bis zu 50 Zeilen aus run.log. „Problem melden“ öffnet einen Entwurf, den du mit einem GitHub-Konto prüfen und absenden kannst.
 Prüfe kopierte Protokolle vor dem Teilen auf private Angaben. Der öffentliche GitHub-Entwurf enthält kein Protokoll.
@@ -40,7 +41,7 @@ Um früher weiterzumachen:
 - Bitte deinen ersten Offizier, die Arbeit auf ein anderes Modell zu verlegen, oder [wechsle das Modell der Aufgabe](/de/tasks-and-crewmates/#switch-a-tasks-model) selbst.
 
 Einstellungen → **Intelligenz** zeigt, wie viel vom Kontingent jedes Tarifs übrig ist und wann es zurückgesetzt wird.
-Bei Claude und Codex lässt **Mit Guthaben weitermachen** ein Konto mit Guthaben weitermachen, das du bei deinem Anbieter eingerichtet hast.
+Bei Claude, Codex und OpenCode Go lässt **Mit Guthaben weitermachen** ein Konto mit Guthaben weitermachen, das du bei deinem Anbieter eingerichtet hast.
 
 ## Dein erster Offizier antwortet nicht {#your-first-mate-is-not-answering}
 
@@ -68,6 +69,10 @@ Andere Worte bei einer Aufgabe sagen, was sie aufhält:
 - „Von einer anderen Aufgabe blockiert“: Sie startet, sobald diese Aufgabe fertig ist.
 - „Wartet, solange eine andere Aufgabe arbeitet“: Dieser Mac hat wenig Arbeitsspeicher und startet immer nur eine Aufgabe, daher startet diese von selbst, sobald die Aufgabe, die dort arbeitet, pausiert oder fertig ist.
 - „Wartet auf“ und etwas außerhalb der App, etwa das Release eines anderen Projekts: Ein Teil eines genehmigten Plans startet, sobald das eintrifft.
+
+Eine eingereihte Aufgabe, die nur wartet, weil kein Computer genug Arbeitsspeicher oder Prozessoren frei hat, bietet in ihrem Menü und in ihrem Protokoll **Jetzt starten** an.
+Die App fragt einmal nach, nennt den Computer und was ihm fehlt, und startet die Aufgabe dann trotzdem dort.
+Du kannst auch deinem ersten Offizier sagen, dass er sie trotzdem starten soll.
 
 ## Die Überprüfungen eines Pull Requests sind fehlgeschlagen {#the-checks-failed-on-a-pull-request}
 
@@ -145,6 +150,8 @@ Das passiert, wenn ein Programm eines Crewmitglieds Dateien erreicht, die macOS 
 Die Arbeit von Infinitary braucht Daten anderer Apps selten, deshalb ist **Nicht erlauben** bei dieser Frage meist in Ordnung.
 
 Das Programm wartet, bis jemand an diesem Mac antwortet.
+Wenn niemand diesen Mac benutzt, beendet Infinitary das Programm nach zwei Minuten oder etwas mehr und sagt dem Crewmitglied, warum, damit es einen anderen Weg gehen kann.
+Das Crewmitglied fragt dich nur dann auf einer Karte, wenn seine Arbeit diesen Ordner braucht.
 Seine Aufgabe sagt „Wartet auf macOS“ und nennt den Mac, das Programm und was es lesen will.
 Im Tab **Info** der Aufgabe beendet **Befehl stoppen** dieses Programm und erlaubt nichts.
 Auf einem anderen Mac öffnet **Bildschirmfreigabe öffnen** den Bildschirm dieses Mac, damit du antworten kannst, sofern er die Bildschirmfreigabe erlaubt.
@@ -158,6 +165,16 @@ Um ein Claude-Abo zu nutzen, installiere zuerst Claude Code auf diesem Computer.
 Ohne es sagt Infinitary: „Claude Code ist auf diesem Computer nicht installiert. Installiere es, um Claude hier zu nutzen.“
 Wenn deines zu alt ist, nennt es die nötige Version und sagt, du sollst `claude update` ausführen.
 Auf einem anderen Computer meldet sich Claude Code dort selbst an: Melde dich dort einmal bei ihm an, und Infinitary nutzt diese Anmeldung.
+
+## Befehle erreichen das Netzwerk nicht über deinen Proxy {#commands-cannot-reach-the-network-through-your-proxy}
+
+Infinitary verwendet den Proxy, mit dem es gestartet wird, etwa wenn du es aus einem Terminal öffnest, in dem `HTTPS_PROXY` gesetzt ist.
+Dein erster Offizier und die Befehle, die Crewmitglieder ausführen, erhalten dann `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` und `NO_PROXY`, und Adressen auf demselben Computer werden ohne den Proxy erreicht.
+Infinitarys eigene Anfragen laufen nur darüber, wenn du auch `NODE_USE_ENV_PROXY=1` setzt.
+Um den Proxy hinzuzufügen, zu ändern oder zu entfernen, drück **Stoppen** in Einstellungen → **Allgemein**, beende Infinitary und starte es wieder mit dem gewünschten Proxy oder ohne.
+**Bei Anmeldung starten** verwendet den Proxy vom letzten Mal, als du es selbst gestartet hast, falls es einen gab.
+Ein anderer Computer, der Arbeit ausführt, verwendet den Proxy, der dort beim Beitreten gesetzt war.
+Befehle, die in einem Container laufen, und der Browser der Crew verwenden diesen Proxy nicht.
 
 ## Immer noch festgefahren {#still-stuck}
 

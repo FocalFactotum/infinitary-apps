@@ -56,6 +56,7 @@ New migrations grow the same way (`src/core/storage/migration-steps/README.md`).
 
 - `orchestrator-contract.md`: the first mate's served prompt and tools, contract revisions and what served text may name.
 - `firstmate-runaway-hardening.md`: the first mate flagship model and the guards on its turns.
+- `change-lines.md`: the order setting changes run in, and what happens to one that gets no answer.
 - `task-capture.md`: every captain ask lands in a task, and answer delivery.
 - `report-sort.md`: the whose-turn rule, sorting a crewmate's report from typed state and the idle ladder.
 - `inbox.md`: the durable inbox every steer and wake rides.
@@ -80,12 +81,25 @@ New migrations grow the same way (`src/core/storage/migration-steps/README.md`).
 - `tool-repetition.md`: how repeated completed operations are noticed.
 - `axi-commands.md`: task commands in a crewmate's shell, their launcher, the task channel and a shell's limit.
 - `task-browser.md`: a task's own browser, which its crewmate drives.
+- `computer-use.md`: one app on a Mac that a task sees and uses, its one owner, what is refused and the tool behind it.
 - `files.md`: files on another computer, the files command and how a copy travels.
 - `leftover-programs.md`: programs a task leaves running, registered stops and ending them at a task's close.
-- `worker-environments.md`: the draft standard for the places workers run, the app's driver host, the container driver and its check kit.
+- `worker-environments.md`:
+  the draft standard for the places workers run,
+  the app's driver host,
+  the container, Tart and cloud drivers and their check kit,
+  and a project's Runs in:
+  a task's container or cloud sandbox,
+  its clone and what crosses.
 - `fseventsd.md`: Mac file change service readings, consent to restart, the opt-in automatic restart and session recovery.
+- `background-work.md`: the owner of the work the core starts without waiting for it, who waits for it, and the check that refuses a new start outside it.
 - `heavy-runs.md`: declared heavy runs and the load line on the computer that runs them.
-- `macos-privacy.md`: the questions macOS asks about a crewmate's program on any Mac that runs work, the watch that shows them, and stopping a crewmate's program that opens the microphone or camera.
+- `paced-downloads.md`: a crewmate's large download, which gives way while someone uses its computer.
+- `helper/network-use.md`: each computer's network use, and the task whose download fills its link.
+- `macos-privacy.md`:
+  the questions macOS asks about a crewmate's program on any Mac that runs work,
+  the watch that shows them and ends a command nobody is there to answer for,
+  and stopping a crewmate's program that opens the microphone or camera.
 
 ## Tasks and cards
 
@@ -99,6 +113,7 @@ New migrations grow the same way (`src/core/storage/migration-steps/README.md`).
 - `card-evidence.md`: the record of what each card offered and what the captain chose.
 - `card-links.md`: the web page a card shared as a link opens: the card in its frame, votes, notes and the page's bundle.
 - `live-prototype-security.md`: the sandbox review of agent-written HTML.
+- `named-lists.md`: how a long list reads: three names and a count in a sentence, a count that opens for files and models.
 - `task-board.md`: the task board, its lanes, tiles and keys.
 - `task-card-tabs.md`: the task card's tabs, the Crewmate tab's transcript and prompt, and Browser tabs.
 - `project-focus.md`: the project focus, the top bar's project pill and what it narrows.
@@ -109,13 +124,14 @@ New migrations grow the same way (`src/core/storage/migration-steps/README.md`).
 - `crew-orbits.md`: the crew's orbital formation around the first mate.
 - `composer.md`: the composer's keys, growth, paste and recall.
 - `keyboard.md`: keyboard commands, the catalog, scopes, the resolver, command search, key hints and a new feature's keys.
+- `terminals.md`: a terminal inside the app: where its shell and screen live, what a window reads and draws, what is kept, and a step run in its own card.
 - `card-overlay.md`: the card overlay, a system-wide key on a Mac and on Windows that shows the card stack over a full-screen app or game.
 - `first-launch.md`: the first launch.
 - `translucent-window.md`: the translucent window and what stays opaque.
 - `fonts.md`: the font choice and how it reaches every view and frame.
 - `themes.md`: color themes, how six colors become every token with readability floors, and how a theme reaches the window and its frames.
 - `ambient-music.md`: the ambient music, its composer and player.
-- `private-details.md`: the emails, network addresses and keys the window hides on screen, the one list of private details, and the switch.
+- `private-details.md`: the emails, network addresses, keys and secrets the window hides on screen, the one list of private details, and the switch.
 - `ui-plugins.md`: the UI plugin system and the app's own panels.
 - `personal-panels.md`: writing panels: the library, skills, lint, build loop and switch.
 - `subscriptions-tab.md`: the Subscriptions tab and the honesty rules its rows keep.
@@ -123,7 +139,7 @@ New migrations grow the same way (`src/core/storage/migration-steps/README.md`).
 - `usage-report.md`: Infinitary's own usage report to a company's or a person's collector, one format per destination.
 - `audit-stream.md`: the crew's pages, downloads, integration calls and shell commands, sent to an organization's managed collector.
 - `crash-file.md`: the crash file kept on the computer when the app crashes, what it holds and how many stay.
-- `freeze-recorder.md`: the freeze recorder, its watchdog thread and the freeze journey.
+- `freeze-recorder.md`: the freeze recorder, its watchdog thread and the freeze journey, and the slow waits a window showing another computer's first mate records.
 
 ## Accounts, models and quota
 
@@ -170,6 +186,7 @@ New migrations grow the same way (`src/core/storage/migration-steps/README.md`).
   what GitHub's own side answers and hands over,
   how a large wave is paced,
   and how an accepted pull request's review starts.
+- `discord-feedback.md`: how posts in the three Discord feedback forums are acknowledged, asked about, filed as issues and answered, the check before each write, and the trial.
 
 ## Tests, checks and releases
 

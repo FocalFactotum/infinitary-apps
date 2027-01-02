@@ -3,6 +3,7 @@ import { remoteAllowed } from "@shared/remoteAccess";
 import type { CoreEventSink } from "../events";
 import type { ManagedPolicyOwner } from "../policy/managedPolicy";
 import type { StandIns } from "../standIns";
+import { resolveTailscaleBinary, type TailscaleBinaryLocation } from "../tailscale/binary";
 import { BrowserPushes } from "./browserPushes";
 import { HomeBrowserDoor } from "./homeBrowserDoor";
 import { tailscaleAppCommand } from "./tailscaleApp";
@@ -14,10 +15,12 @@ import { tailscaleAppCommand } from "./tailscaleApp";
 export function startPairedBrowsers(
   input: {
     paths: { userData: string };
-    app: { packaged: boolean };
+    app: TailscaleBinaryLocation;
     standIns: StandIns;
     policy: Pick<ManagedPolicyOwner, "current" | "subscribe" | "remoteAccessSignal">;
     emit: CoreEventSink;
+    /** Looks at a Linux home's firewall at the door's port too (docs/devices.md, "A home's firewall"). */
+    pairing: { offerBrowserDoor(door: HomeBrowserDoor): void };
   },
   /** Who may be notified, and how the paired phones' record names this computer. */
   notify: { localYes: { holds(id: string): boolean }; computer: string | null },
@@ -28,12 +31,14 @@ export function startPairedBrowsers(
     dir: join(input.paths.userData, "browsers"),
     computer: notify.computer,
     tailscaleCommand: tailscaleAppCommand(input.app.packaged, process.env),
+    tailscaleHelper: resolveTailscaleBinary(input.app),
     ...(standIns.browserDoorPort !== undefined ? { port: standIns.browserDoorPort } : {}),
     ...(standIns.browserPushService ? { pushService: standIns.browserPushService } : {}),
     allows: windowsAllowed,
     emit: (view) => emit("inf:browsers", view),
     onProblem: (text) => console.warn(`[browsers] ${text}`),
   });
+  input.pairing.offerBrowserDoor(pairedBrowsers);
   const browserPushes = new BrowserPushes({
     records: pairedBrowsers.pushes,
     // A browser that lost the yes at this computer reads no card on its page, so none is sent to it.

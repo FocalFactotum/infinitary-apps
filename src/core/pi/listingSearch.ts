@@ -1,11 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { type Listing, type ListingsView, newestListed } from "@shared/listings";
+import {
+  type ListedAdds,
+  type ListedAsk,
+  type ListedFound,
+  type ListedRow,
+  listedAskSchema,
+} from "@shared/listings";
 import { fencedAnswer } from "@shared/outsideData";
 import { z } from "zod";
 
 /**
- * The first mate's search of the public list of shared panels and runbooks
- * (docs/personal-panels.md, "Adding a listed one"), read through `app_state`.
+ * The first mate's read of the public list of shared panels and runbooks
+ * (docs/personal-panels.md, "Finding one") through `app_state`: the search
+ * every window asks (../plugins/listingSearch.ts), written for a model.
  * Anyone can write a listing's name and description, so every word of one
  * arrives between marks its writer could not forge, as data from outside
  * (docs/integrations.md, "Data from outside"), each held to its schema's
@@ -15,42 +22,58 @@ import { z } from "zod";
 export const LISTINGS_READ = "community.listings";
 /** The label a listing's words are marked with. */
 export const LISTINGS_FENCE = "shared-list";
-/** What one answer holds; past it the answer asks for closer words. */
-const SEARCH_ROWS = 20;
 
 export const listingSearchArgs = z.strictObject({
   text: z.string().max(80).optional(),
-  kind: z.enum(["panel", "runbook"]).optional(),
+  kind: listedAskSchema.shape.kind,
+  order: listedAskSchema.shape.order,
+  after: listedAskSchema.shape.after,
 });
 
-export function searchListings(
-  view: ListingsView,
-  { text, kind }: z.infer<typeof listingSearchArgs>,
+export const listingAsk = ({
+  text = "",
+  kind,
+  order,
+  after,
+}: z.infer<typeof listingSearchArgs>): ListedAsk => ({
+  words: text,
+  ...(kind ? { kind } : {}),
+  ...(order ? { order } : {}),
+  ...(after ? { after } : {}),
+  read: "daily",
+});
+
+export function foundListings(
+  { state, readAt, found, rows, next, orders }: ListedFound,
   at: number,
+  { words, order }: ListedAsk,
 ) {
-  const words = [...new Set((text ?? "").toLowerCase().split(/\s+/).filter(Boolean))];
-  const found = view.listings
-    .filter((listing) => !listing.withdrawn && (!kind || listing.kind === kind))
-    .map((listing) => ({ listing, hits: hitsIn(listing, words) }))
-    .filter(({ hits }) => words.length === 0 || hits > 0)
-    .sort((a, b) => b.hits - a.hits);
   const fence = { label: LISTINGS_FENCE, value: randomBytes(8).toString("hex"), at };
   return {
     // i18n-exempt: served to the first mate, a model, never shown
-    ...(view.state === "ready" ? {} : { stale: STALE[view.state] }),
-    readAt: view.readAt === null ? null : new Date(view.readAt).toISOString(),
-    total: found.length,
-    ...(found.length > SEARCH_ROWS
+    ...(state === "ready" ? {} : { stale: STALE[state] }),
+    ...(order && !orders?.includes(order)
       ? // i18n-exempt: served to the first mate, a model, never shown
-        { more: `${found.length - SEARCH_ROWS} more; narrow them with text` }
+        {
+          order: `How often each was added is not known here yet, so these are ${words.trim() ? "best match" : "newest"} first.`,
+        }
       : {}),
-    ...(found.length > 0
+    readAt: readAt === null ? null : new Date(readAt).toISOString(),
+    total: found.panel + found.runbook,
+    ...(next === undefined
+      ? {}
+      : // i18n-exempt: served to the first mate, a model, never shown
+        {
+          more: "Not all of them: narrow them with text, or ask again with the last line's after.",
+        }),
+    ...(rows.length > 0
       ? {
           listings: fencedAnswer(
-            found
-              .slice(0, SEARCH_ROWS)
-              .map(({ listing }) => row(listing))
-              .join("\n"),
+            [
+              ...rows.map(row),
+              // The place holds a listing's id, which its author chose, so it stays between the marks.
+              ...(next === undefined ? [] : [JSON.stringify({ after: next })]),
+            ].join("\n"),
             fence,
           ),
         }
@@ -64,14 +87,20 @@ const STALE = {
   unreadable: "This version of the app cannot read the newest list; this is the last reading.",
 } as const;
 
-/** How many of the words a listing's own id, name, description or author holds. */
-function hitsIn({ id, name, description, author }: Listing, words: readonly string[]): number {
-  const own = `${id} ${name} ${description} ${author}`.toLowerCase();
-  return words.filter((word) => own.includes(word)).length;
+/** The files' place is the add's own business, which takes an id alone, and only a window draws the pictures. */
+function row({
+  folder: _folder,
+  commit: _commit,
+  pictures: _pictures,
+  adds,
+  ...rest
+}: ListedRow): string {
+  return JSON.stringify({ ...rest, ...(adds ? { adds: addsOf(adds) } : {}) });
 }
 
-function row(listing: Listing): string {
-  const { id, kind, name, description, author, license, repository } = listing;
-  const { version } = newestListed(listing);
-  return JSON.stringify({ id, kind, name, description, author, version, license, repository });
+/** A total the registry left out is under ten, which a bare 0 would misstate. */
+function addsOf({ total, month }: ListedAdds) {
+  // i18n-exempt: served to the first mate, a model, never shown
+  if (total === 0) return "fewer than 10";
+  return month > 0 ? { total, last30Days: month } : { total };
 }

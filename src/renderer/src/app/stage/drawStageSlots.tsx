@@ -50,14 +50,15 @@ export function heldCorner({ size, find }: Lent): Lent {
  * Where a leaving drawing stays: exactly the box it was shown in, centred
  * where the layer was centred for it, whatever the layer does now.
  */
-export function leavingBox(held: Frozen): CSSProperties {
+export function leavingBox(held: Frozen, phone: boolean): CSSProperties {
   return {
     position: "absolute",
-    top: "50%",
+    // The phone layout hangs every card from its top instead of centring it.
+    top: phone ? 0 : "50%",
     left: "50%",
     width: held.rect.width,
     height: held.rect.height,
-    transform: "translate(-50%, -50%)",
+    transform: phone ? "translateX(-50%)" : "translate(-50%, -50%)",
   };
 }
 
@@ -75,6 +76,7 @@ export function drawStageSlots({
   bootCardId,
   count,
   listView,
+  phone,
   cardSize,
   cardFind,
   openPart,
@@ -102,6 +104,7 @@ export function drawStageSlots({
   bootCardId: string | null;
   count: number;
   listView: boolean;
+  phone: boolean;
   cardSize: CardSize | null;
   cardFind: CardFind | null;
   openPart: (open: ExpandRequest, opener: HTMLIFrameElement | null) => void;
@@ -122,7 +125,7 @@ export function drawStageSlots({
       role === "outgoing"
         ? stage.outgoing?.view
         : role === "parked"
-          ? stage.parked?.view
+          ? [stage.parked, ...stage.waiting].find((slot) => slot?.key === key)?.view
           : undefined;
     const entry = role === "shown" ? card : role === "warm" ? warm : held?.entry;
     const at = role === "shown" ? view : role === "warm" ? candidateView : held?.view;
@@ -143,8 +146,11 @@ export function drawStageSlots({
         }
       : role === "warm"
         ? {
-            // Drawn at its own width where it will appear, unseen.
+            // Drawn at its own width where it will appear, unseen. Under the
+            // shown card: iOS Safari scrolls whatever frame lies on top, an
+            // inert, transparent one with no pointer events included.
             position: "absolute",
+            zIndex: -1,
             top: 0,
             left: "50%",
             width: at.width,
@@ -161,7 +167,7 @@ export function drawStageSlots({
               visibility: "hidden",
               pointerEvents: "none",
             }
-          : { ...(held ? leavingBox(held) : {}), pointerEvents: "none" };
+          : { ...(held ? leavingBox(held, phone) : {}), pointerEvents: "none" };
     return (
       <StageEntry
         key={key}
@@ -178,8 +184,11 @@ export function drawStageSlots({
         <CardPeeks
           count={count}
           // A card opened from the list stands alone in front of
-          // it, and the conversation is no entry of the stack.
-          style={maximized || listView || entry.conversation ? { display: "none" } : undefined}
+          // it, the phone layout shows its neighbours' edges instead, and
+          // the conversation is no entry of the stack.
+          style={
+            maximized || listView || phone || entry.conversation ? { display: "none" } : undefined
+          }
         />
         {/* Always provided, so a prepared entry promoted in place keeps its tree. */}
         <CardSizeContext.Provider

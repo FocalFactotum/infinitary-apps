@@ -14,6 +14,7 @@ import {
   fakeCrewmate,
   fakeCrewTimersEachTest,
   intentOf,
+  reopensRecorded,
 } from "../../../tests/helpers/crewHarness";
 import {
   failTurn,
@@ -26,7 +27,7 @@ import {
 import { seedDelivery } from "../../../tests/helpers/taskDelivery";
 import { PI_CONTROL_PROFILE } from "../pi/controlProfile";
 import { seedTask } from "../tasks/seedTask";
-import { JOB_BOUND_MS, STALL_WAKE_MS, STILL_DOWN_MS } from "./idleLadder";
+import { IdleLadder, JOB_BOUND_MS, STALL_WAKE_MS, STILL_DOWN_MS } from "./idleLadder";
 import { IDLE_NUDGE_TEXT } from "./idleWakes";
 import { Ticker } from "./ticker";
 
@@ -307,7 +308,7 @@ describe("the idle ladder (idle crew recovery, docs/report-sort.md)", () => {
     expect(clock.now - start).toBeGreaterThan(STILL_DOWN_MS);
     supervisor.watch.reconcileIdle(clock.now);
     await settle();
-    expect(inbox.outage(taskId).failures).toBe(7);
+    expect(inbox.holds.outage(taskId).failures).toBe(7);
     expect(failureWakes(ops)).toHaveLength(1);
     expect(failureWakes(ops)[0]).toContain(spent);
     expect(failureWakes(ops)[0]).toContain(
@@ -357,7 +358,7 @@ describe("the idle ladder (idle crew recovery, docs/report-sort.md)", () => {
     supervisor.watch.reconcileIdle(clock.now);
     await settle();
     expect(stillDown()).toEqual([]);
-    expect(inbox.outage(taskId).failures).toBe(1);
+    expect(inbox.holds.outage(taskId).failures).toBe(1);
 
     waiting.mockRestore();
     supervisor.watch.reconcileIdle(clock.now);
@@ -463,7 +464,7 @@ describe("the idle ladder (idle crew recovery, docs/report-sort.md)", () => {
     const harness = await stopped();
     const { supervisor, crewmate, idleSince } = harness;
     const ticker = new Ticker({ now: hostClock, timers: { repeat: () => 0, cancel: () => {} } });
-    const reconcile = vi.spyOn(supervisor.watch, "reconcileIdle");
+    const reconcile = vi.spyOn(IdleLadder.prototype, "reconcileIdle");
     const gates = vi.spyOn(supervisor.watch, "sweepGates");
     const lanes = vi.spyOn(supervisor.watch, "sweepInbox");
     const riders: number[] = [];
@@ -481,7 +482,7 @@ describe("the idle ladder (idle crew recovery, docs/report-sort.md)", () => {
     expect(crewmate.promptCalls.at(-1)).toBe(IDLE_NUDGE_TEXT);
     // One reading of the clock, and the order phase 1 relies on: the
     // reconcile runs before the gate sweep, which runs before the lanes.
-    expect(reconcile.mock.calls).toEqual([[clock.now]]);
+    expect(reconcile.mock.calls.map(([now]) => now())).toEqual([clock.now]);
     expect(gates.mock.calls).toEqual([[clock.now]]);
     expect(lanes.mock.calls).toEqual([[clock.now]]);
     expect(riders).toEqual([clock.now]);
@@ -505,8 +506,8 @@ describe("the idle ladder (idle crew recovery, docs/report-sort.md)", () => {
   });
 
   it("after a restart it reads an idle record that never reported, and nudges it on its saved clock", async () => {
-    const crewmate = fakeCrewmate();
-    const { supervisor, tasks, ops, sorts } = clockedSetup(crewmate);
+    const { open, prompts } = reopensRecorded();
+    const { supervisor, tasks, ops, sorts } = clockedSetup(fakeCrewmate(), { open });
     const quiet = seedTask(tasks, {
       id: "never-reported",
       title: "Never reported",
@@ -527,9 +528,9 @@ describe("the idle ladder (idle crew recovery, docs/report-sort.md)", () => {
     clock.now = boot + STALL_WAKE_MS;
     supervisor.watch.reconcileIdle(clock.now);
     // Two conversations open again at once, each on turns of its own (`onConversationTurn`).
-    await vi.waitFor(() => expect(crewmate.promptCalls).toHaveLength(2));
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
     await settle();
-    expect(crewmate.promptCalls).toEqual([IDLE_NUDGE_TEXT, IDLE_NUDGE_TEXT]);
+    expect(prompts()).toEqual([IDLE_NUDGE_TEXT, IDLE_NUDGE_TEXT]);
     expect(sorts.map((sort) => [sort.taskId, sort.rule])).toEqual([
       [quiet.id, "idle-nudge"],
       [reported.id, "idle-nudge"],

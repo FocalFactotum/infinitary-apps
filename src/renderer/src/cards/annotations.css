@@ -6,7 +6,7 @@
 .inf-annotation-count,
 .inf-annotation-hint,
 .inf-annotation-actions > span {
-  font: var(--text-xs) / 1.5 var(--font-mono);
+  font: var(--text-sm) / 1.5 var(--font-ui);
   color: var(--fg-3);
 }
 .inf-queued-note {
@@ -105,7 +105,7 @@
   resize: vertical;
   max-height: 160px;
   padding: var(--space-2);
-  border: 1px solid var(--line-1);
+  border: 1px solid var(--field-line, var(--line-1));
   border-radius: var(--radius-s);
   background: var(--bg-1);
   color: var(--fg-1);

@@ -51,6 +51,8 @@ Siehe [Deine anderen Computer](/de/your-other-computers/).
   Infinitarys eigene Notizen, etwa „Neu in Infinitary“ nach einem Update, benachrichtigen beim Erscheinen auf keinem Gerät; eine Antwort auf deine Rückmeldung darunter schon.
 - **Persönliche Angaben zeigen** ist von Anfang an aus, also erscheinen E-Mail-Adressen, Netzwerkadressen und Schlüssel als graue Balken, und du kannst deinen Bildschirm teilen, aufnehmen oder streamen, ohne sie zu zeigen.
   Zeig auf einen Balken, um zu sehen, was er verbirgt, und klick darauf oder drück darauf Return, um ihn zu zeigen; Esc verbirgt ihn wieder.
+  Passwörter und andere Geheimnisse im Tab **Crewmitglied** einer Aufgabe und in ihren gespeicherten Berichten sind ebenfalls Balken.
+  Jedes wartet auf seinen eigenen Klick, auch wenn der Schalter ein ist.
   ⌥⌘S (Ctrl+Alt+S unter Linux und Windows) schaltet den Schalter ein oder aus.
   Bilder bleiben, wie sie gezeichnet sind, und nichts, was dein erster Offizier und deine Crew lesen, ändert sich.
   Mitteilungen und die Abfragen von Touch ID, Passwort oder Windows Hello schreiben an ihrer Stelle [verborgene E-Mail-Adresse] und Ähnliches.
@@ -58,6 +60,8 @@ Siehe [Deine anderen Computer](/de/your-other-computers/).
   Anfangs ist es aus; eingeschaltet listet es jeden Hook aus deinen Claude-Code-Benutzereinstellungen, den `.claude`-Einstellungen deiner Projekte und denen, die du dort hinzufügst, mit seinem genauen Befehl und den Dateien, die er ausführt.
   Keiner läuft, bevor du sein **Einschalten** drückst, und ein Hook kann einen Aufruf stoppen oder sein Ergebnis als fehlgeschlagen werten.
   Ändern sich später Befehl oder Dateien eines Hooks, zeigt er **Geändert**, und die Version, die du eingeschaltet hast, läuft weiter, bis du **Wieder einschalten** drückst.
+  Ein Programm in deinem Benutzer- oder Projektordner, etwa Python, läuft dort, wo es installiert ist, statt aus einer Kopie; ändert es sich, stoppt der Hook jeden Aufruf, für den er gilt, bis du **Wieder einschalten** drückst.
+  Auf deinen anderen Computern muss dieselbe Version am selben Ort installiert sein, sonst stoppt der Hook dort jeden Aufruf, für den er gilt.
   Jede Datei, die ein Befehl ausführt, hat eine Schaltfläche **Lesen**, die ihren Text zeigt, und die Zeile sagt, dass Hooks auf dem Computer laufen, der das Crewmitglied ausführt, in seiner Arbeitskopie.
   Auf einem Computer, den deine Organisation verwaltet, stehen ihre Hooks zuerst unter **Von deiner Organisation festgelegt**, jeweils mit der Stelle, an der sie festgelegt wurden; sie laufen auf jedem Modell vor deinen, ob Hooks eingeschaltet ist oder nicht, und du kannst sie nicht ändern.
   Bei einem Claude-Crewmitglied bleibt ein Hook, den auch die verwalteten Einstellungen von Claude Code enthalten, Claude Code überlassen: Es beantwortet ihn nach seinen eigenen Regeln und führt ihn neben deinen aus.
@@ -112,14 +116,16 @@ Wenn **Deine Panels** ausgeschaltet ist, steht die Liste unter dem Schalter in *
 - **Crew-Beschriftungen** wählt, was die Beschriftung jedes Crewmitglieds in der Crew-Animation zeigt: **Modell**, **Aufgabenkürzel**, **Kurztitel** (die Voreinstellung), ein paar Wörter, die seine Aufgabe nennen, oder **Aus**.
   Die Beschriftungen erscheinen, solange eine Umlaufbahn 12 Crewmitglieder oder weniger hat, und wenn du auf ein Crewmitglied zeigst, öffnet sich weiterhin seine Zusammenfassung.
 - **Crew-Animation gruppieren** setzt die Crew in der Crew-Animation **Nach Computer**, so ist es voreingestellt, **Nach Projekt**, jedes Projekt mit seiner Crew zusammen, egal welcher Computer sie ausführt, oder mit **Keine Gruppen** jedes Crewmitglied um deinen ersten Offizier.
+  **Nach Computer** gibt auch der Crew in [Cloud-Sandboxes](/de/projects/#cloud-sandboxes) eine Gruppe für jeden Anbieter, etwa **E2B**.
   Es gilt nur auf diesem Computer, deine anderen Computer und Telefone behalten ihre eigene Wahl.
-  Es erscheint, sobald du zwei oder mehr Projekte oder einen zweiten Computer hast, der Arbeit ausführt, und auch die Befehlssuche und dein erster Offizier können es ändern.
+  Es erscheint, sobald du zwei oder mehr Projekte, einen zweiten Computer, der Arbeit ausführt, oder Crew in einer Cloud-Sandbox hast, und auch die Befehlssuche und dein erster Offizier können es ändern.
 - **Fenstertönung** legt auf einem Mac fest, wie viel von der Farbe des Designs den unscharfen Hintergrund bedeckt.
   40 % ist die Standardeinstellung, damit Text auch über einem hellen Schreibtisch lesbar bleibt.
 - **Design** ist **Dunkel**, **Hell** oder eines von dreizehn Designs unter den Namen ihrer Macher, etwa **Dracula**, **Catppuccin Mocha** oder **Rosé Pine Dawn**.
   Die Zeile zeigt ein paar davon; **Alle 15 Designs zeigen** blendet die übrigen ein.
   Deine Wahl färbt das Fenster, seine Karten und seine Panels sofort um, und die Pfeiltasten wechseln zwischen den Möglichkeiten.
   Für ein eigenes Design beschreibst du es deinem ersten Offizier, etwa „ein altes grünes Terminal“: Er speichert es unter **Deine** und wendet es sofort an, und Infinitary hält jede Farbe gut lesbar.
+  Ein eigenes Design kann auch das Aussehen von Infinitary ändern: Bitte um eckige Ecken, kräftigere Linien, kein Leuchten, helleren Kartentext oder eine breitere Scrollleiste.
   **Eigenes beschreiben** beginnt diese Nachricht, und **Entfernen** löscht das eigene Design, das du gerade trägst.
   Deine Designs gibt es auf jedem Computer, deshalb nimmt **Entfernen** eines von allen, und ein Computer, der es trug, kehrt zu **Dunkel** oder **Hell** zurück.
 
@@ -151,7 +157,7 @@ Sie ist aus, bis du sie einschaltest.
   Am Anfang steht er auf **Infinitary**.
 - **Deine eigene Musik** hat **Eigene beschreiben**, das eine Nachricht an deinen ersten Offizier beginnt.
   Beschreib die Musik, die du möchtest, und dein erster Offizier schreibt sie als Stil, aufgeführt unter **Deine** in **Stil**.
-  **Entfernen** erscheint, solange einer deiner eigenen Stile gewählt ist, und nimmt ihn von der Liste.
+  **Entfernen** erscheint, solange einer deiner eigenen Stile gewählt ist. Es fragt zuerst in derselben Zeile nach: Erst **Entfernen** neben **Abbrechen** nimmt den Stil von der Liste.
   Deine Stile gibt es ebenfalls auf jedem Computer, deshalb nimmt **Entfernen** einen von allen, und ein Computer, der ihn spielte, spielt **Infinitary**.
 - **Lautstärke** legt fest, wie laut die Musik spielt.
 - **Pausieren, wenn du weg bist** pausiert auf einem Mac oder einem Windows-PC die Musik, solange dein Bildschirm aus oder gesperrt ist, damit sie deinen Computer nicht wach hält.
@@ -180,12 +186,24 @@ Siehe [Leitfäden](/de/runbooks/).
 Community hat vier Tabs und öffnet sich auf dem zuletzt genutzten, bis du das Fenster schließt.
 
 - **Suchen** listet die Leitfäden und Panels auf, die andere teilen.
-  Gib etwas in **Leitfaden oder Panel suchen** ein, um beide Listen zu durchsuchen.
-  Drück auf einen Eintrag, um die Dateien eines Leitfadens zu lesen oder zu sehen, was ein Panel liest, mit Lizenz, Repository und **Melden**.
+  Es öffnet sich mit den neuesten von beiden, und **Alle … anzeigen** öffnet die ganze Liste der Leitfäden oder der Panels.
+  Gib etwas in **Leitfaden oder Panel suchen** ein, um beide Listen zu durchsuchen, beste Treffer zuerst.
+  **Reihenfolge** stellt die neuesten, die am häufigsten hinzugefügten oder die kürzlich aktualisierten nach vorn.
+  Bei jedem Eintrag steht hier, auf seiner Seite und unter **Von mir**, wie oft er hinzugefügt wurde oder dass es weniger als 10-mal war.
+  Jedes Panel erscheint als Bild, das Infinitary beim Teilen aus erfundenen Daten zeichnet.
+  Drück auf einen Eintrag, um seine Seite zu öffnen. Sie zeigt, was darin ist, gelesen aus den eigenen Dateien: wann und von wem ein Leitfaden genutzt wird, seine Skills und alle Dateien, oder was ein Panel liest, nutzt und ändert.
+  Dort stehen auch Versionen, Lizenz und Repository, **Melden** und mehr von derselben Person; die Zurück-Schaltfläche oder Esc bringt dich an deine Stelle in der Liste zurück.
   **Hinzufügen** öffnet dieselbe Karte wie eine Bitte an deinen ersten Offizier, und nichts wird hinzugefügt, bevor du dort **Hinzufügen** drückst.
 - **Hinzugefügt** listet jeden Leitfaden und jedes Panel auf, die du von anderswo hinzugefügt hast, mit **Entfernen** und mit **Aktualisieren**, sobald eine neuere Version gelistet ist.
+  Was die neue Version bringt, steht in den Worten der Person, die sie teilt, neben **Aktualisieren** und auf der Seite des Eintrags.
 - **Von mir** listet jeden Leitfaden und jedes Panel auf, die du gemacht hast, und ob sie geteilt sind.
+  Bei einem geteilten Eintrag steht, welche Kopie sich seit dem letzten Teilen geändert hat: deine, die auf GitHub oder beide.
+  **Was sich geändert hat** beschreibt es mit den Worten der Berichte deiner Crew und der Änderungen auf GitHub, und **Für mich behalten** lässt eine Änderung von dir aus späteren Versionen heraus.
   **Teilen**, **Neue Version teilen** und **Zurücknehmen** setzen jeweils ein Crewmitglied an, und nichts wird öffentlich oder zurückgenommen, bevor du die Schaltfläche auf dessen Karte drückst.
+  Wenn ein Crewmitglied eine Änderung an etwas abschließt, das du geteilt hast, hat die Karte, die dir davon berichtet, auch **Neue Version teilen**; ihr **Verstanden** funktioniert wie bisher.
+  Eine neue Version geht von der Kopie auf GitHub aus, wie sie jetzt ist, und ergänzt, was sich in deiner geändert hat, sodass sie dort niemandes Änderung rückgängig macht; ihre Karte sagt in Worten, was sich geändert hat, was sie von GitHub behält und was sie weglässt.
+  **Übernehmen** ergänzt deine eigene Kopie um das, was sich auf GitHub geändert hat, und **Zusammenführen** tut das, wenn sich beide Kopien geändert haben.
+  Die Karte eines Crewmitglieds sagt in Worten, was diese Änderungen tun und ob sie mehr lesen oder ändern als vorher, und deine Kopie bleibt, wie sie ist, bis du dort wählst, sie zu übernehmen oder sie zu übernehmen und das Ergebnis als neue Version zu teilen.
 - **GitHub, Discord und X** enthält die Orte, an denen sich Menschen treffen, die Infinitary nutzen.
 
 Jede Schaltfläche auf diesem letzten Tab öffnet eine Seite in deinem Browser.

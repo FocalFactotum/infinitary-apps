@@ -5,7 +5,7 @@ import { BROWSER_PAY_STEP, UNKNOWN_OUTCOME_WORDS } from "../../shared/taskBrowse
 import { BROWSER_COMMAND } from "../browser/commandWords";
 import { BROWSER_KEYS } from "../browser/keys";
 import { HIDDEN_VALUE_WORDS, REF_PATTERN } from "../browser/outline";
-import { type AppToolWordsMode, appTool } from "./appToolWords";
+import { appTool } from "./appToolWords";
 import type { AxiArguments, AxiCommand, TaskAxiCli } from "./cli";
 import type { BrowserOp, BrowserOpInput, BrowserReply, ChannelAnswer } from "./protocol";
 
@@ -46,18 +46,14 @@ const REF_ARG = new RegExp(`^@?\\[?(${REF_PATTERN})\\]?$`, "i");
  * view and the click's help, where a site's one-time letter or receipt is
  * reached and downloaded. The prompt line carries the payment rule too.
  */
-export function browserRules(mode?: AppToolWordsMode) {
-  return {
-    signIn: `A sign-in you did not expect, or on another site: never sign in yourself; ask the captain on a card with ${appTool("emit_card", mode)} browser_handoff`,
-    payment: `Never press the last step of a purchase or booking yourself, such as Pay or Place order: ask the captain on a card with ${appTool("emit_card", mode)} browser_handoff that reviews it`,
-    review: `That review names what the captain commits to, read from the page now - for a trip the route, dates and times with time zones, passengers, seller, total and currency, baggage and fare rules - with anything uncertain and what changed; label the step, such as ${BROWSER_PAY_STEP}, beside one such as Stop here. If the page does not confirm the captain's last step, the outcome is unknown: never submit, reload or resend it; check where the site lists it; ask the captain. ${UNKNOWN_OUTCOME_WORDS} If the price or terms change after a review, stop and review again: an earlier choice does not cover them`,
-    signedIn:
-      "This browser may show the captain's account: keep only the results the task needs, never passwords, codes or card numbers; a screenshot needs --reason",
-    document: `A document the task must keep, such as a confirmation letter or receipt: before submitting, read how the site delivers it and name on the review card any choice that loses a mailed copy or later access; once offered, download it at once (it lands in your evidence folder) and open it before other work, since the site's page can expire while the tab stays open; a screenshot does not replace it; if it is lost, ${appTool("report", mode)} needs_firstmate naming it, even while a card of yours waits`,
-  } as const;
-}
-
-export const BROWSER_RULES = browserRules("tools");
+export const BROWSER_RULES = {
+  signIn: `A sign-in you did not expect, or on another site: never sign in yourself; ask the captain on a card with ${appTool("emit_card")} browser_handoff`,
+  payment: `Never press the last step of a purchase or booking yourself, such as Pay or Place order: ask the captain on a card with ${appTool("emit_card")} browser_handoff that reviews it`,
+  review: `That review names what the captain commits to, read from the page now - for a trip the route, dates and times with time zones, passengers, seller, total and currency, baggage and fare rules - with anything uncertain and what changed; label the step, such as ${BROWSER_PAY_STEP}, beside one such as Stop here. If the page does not confirm the captain's last step, the outcome is unknown: never submit, reload or resend it; check where the site lists it; ask the captain. ${UNKNOWN_OUTCOME_WORDS} If the price or terms change after a review, stop and review again: an earlier choice does not cover them`,
+  signedIn:
+    "This browser may show the captain's account: keep only the results the task needs, never passwords, codes or card numbers; a screenshot needs --reason",
+  document: `A document the task must keep, such as a confirmation letter or receipt: before submitting, read how the site delivers it and name on the review card any choice that loses a mailed copy or later access; once offered, download it at once (it lands in your evidence folder) and open it before other work, since the site's page can expire while the tab stays open; a screenshot does not replace it; if it is lost, ${appTool("report")} needs_firstmate naming it, even while a card of yours waits`,
+} as const;
 
 function invalid(message: string, help: string[] = []): never {
   throw new AxiError(message, "VALIDATION_ERROR", help);
@@ -219,6 +215,10 @@ export function renderReply(
         "BUSY",
         [
           `Run \`${BROWSER_COMMAND}\` to read the earlier answer once it finishes, then run this again`,
+          ...(reply.ends
+            ? // i18n-exempt: a command refusal read in the crewmate's shell
+              [`\`${BROWSER_COMMAND} stop\` ends it now, and the browser with it`]
+            : []),
         ],
       );
   }
@@ -250,10 +250,8 @@ async function ask<Op extends BrowserOp>(
 }
 
 /** The table, command by command (docs/axi-commands.md has it as a list). */
-export function browserCommands(
-  mode?: AppToolWordsMode,
-): Record<string, AxiCommand<BrowserConnection>> {
-  const rules = browserRules(mode);
+export function browserCommands(): Record<string, AxiCommand<BrowserConnection>> {
+  const rules = BROWSER_RULES;
   const openRules = [rules.signIn];
   return {
     open: command(
@@ -308,7 +306,7 @@ export function browserCommands(
     ),
     snapshot: command(
       "snapshot [@ref] [--from <line>] [--find <words>] [--full]",
-      `Read the page again as an outline window: from the top, from a line, or around some words. --full shows every line. With a ref, read a passage marked cut short in full. Text you did not type yourself once the captain handed the page back reads ${HIDDEN_VALUE_WORDS}.`,
+      `Read the page again as an outline window: from the top, from a line, or around some words, whose lines then have refs. --full shows every line. With a ref, read a passage marked cut short in full. Text you did not type yourself once the captain handed the page back reads ${HIDDEN_VALUE_WORDS}.`,
       async (args, browser) => {
         const spec = "snapshot [@ref] [--from <line>] [--find <words>] [--full]";
         const [first, ...rest] = args.positional;
@@ -352,7 +350,7 @@ export function browserCommands(
     ),
     click: command(
       "click @ref",
-      `Click a control by its ref. A click on a link waits for the page it opens. ${rules.payment}. ${rules.review}. ${rules.document}.`,
+      `Click a control, or anything else on the page that has a ref. A click on a link waits for the page it opens. ${rules.payment}. ${rules.review}. ${rules.document}.`,
       async (args, browser) => {
         if (args.positional.length !== 1)
           invalid("click needs one ref", usage("click", "click @ref"));
@@ -383,7 +381,7 @@ export function browserCommands(
     ),
     fill: command(
       "fill @ref <text>",
-      'Put text in a field, replacing what it holds, or choose the option of that label in a list. It never sends a form; "" clears a field.',
+      'Put text in a field, replacing what it holds, or choose the option of that label in a list. It never sends a form; "" clears a field. To add to what a field holds, use typeat.',
       async (args, browser) => {
         const spec = "fill @ref <text>";
         const ref = refArg(args.positional[0], "fill", spec);
@@ -391,6 +389,20 @@ export function browserCommands(
         if (text === undefined)
           invalid('fill needs the text to put in; "" clears the field', usage("fill", spec));
         return ask(browser, "fill", "act", { action: "set", ref, text }, NO_RULES);
+      },
+    ),
+    // i18n-exempt: a command's usage, read in the crewmate's shell
+    typeat: command(
+      "typeat @ref <text>",
+      "Type text at a field's cursor with real keys, one character at a time, keeping what the field holds. A page that answers keys, such as a message box that lists names after @, answers each one: type @ and part of a name, press ArrowDown and Enter to pick it, then type the rest. A field you have not used yet has its cursor where the page puts it: press End on it first to add after its text. It takes one line, never presses Enter or Tab, and refuses a password field.",
+      async (args, browser) => {
+        // i18n-exempt: a command's usage, read in the crewmate's shell
+        const spec = "typeat @ref <text>";
+        const ref = refArg(args.positional[0], "typeat", spec);
+        const text = words(args.positional, 1);
+        // i18n-exempt: a command's usage, read in the crewmate's shell
+        if (!text) invalid("typeat needs the text to add", usage("typeat", spec));
+        return ask(browser, "typeat", "act", { action: "type", ref, text, at: "cursor" }, NO_RULES);
       },
     ),
     fillform: command(
@@ -561,7 +573,7 @@ export function browserCommands(
     ),
     stop: command(
       "stop",
-      "Stop this task's browser: its pages, history and site data are gone, while the captain's sign-ins this task may use stay for its next browser. A request waiting for the captain is withdrawn.",
+      "Stop this task's browser: its pages, history and site data are gone, while the captain's sign-ins this task may use stay for its next browser. An open or a read still running ends with it. A request waiting for the captain is withdrawn.",
       async (args, browser) => {
         none(args, "stop", "stop");
         return ask(browser, "stop", "close", {}, []);
@@ -570,9 +582,7 @@ export function browserCommands(
   };
 }
 
-export const BROWSER_COMMANDS: Record<string, AxiCommand<BrowserConnection>> = browserCommands(
-  "tools",
-);
+export const BROWSER_COMMANDS: Record<string, AxiCommand<BrowserConnection>> = browserCommands();
 
 /**
  * The home view (AXI's content first): the page as it is now with how to
@@ -598,10 +608,10 @@ function homeView(reply: BrowserReply): string {
       browser: reply.answer.text,
       help: [
         `\`${BROWSER_COMMAND} open <url>\` opens a page`,
-        browserRules().signIn,
-        browserRules().payment,
-        browserRules().review,
-        browserRules().document,
+        BROWSER_RULES.signIn,
+        BROWSER_RULES.payment,
+        BROWSER_RULES.review,
+        BROWSER_RULES.document,
       ],
     });
   }
@@ -614,7 +624,7 @@ function homeView(reply: BrowserReply): string {
   return renderReply(
     "snapshot",
     reply,
-    [browserRules().signIn, browserRules().payment, browserRules().review, browserRules().document],
+    [BROWSER_RULES.signIn, BROWSER_RULES.payment, BROWSER_RULES.review, BROWSER_RULES.document],
     true,
   );
 }

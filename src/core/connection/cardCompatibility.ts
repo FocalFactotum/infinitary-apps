@@ -19,6 +19,7 @@ import {
   FSEVENTSD_RESTART_OP,
 } from "@shared/hostOps";
 import { saidSchema, wordedLine } from "@shared/i18n/said";
+import type { IntegrationKind } from "@shared/integrations";
 import { withoutPlanStepsPanel } from "@shared/planStepsInBody";
 import { secretKeepFields } from "@shared/secrets";
 import { PHONE_TAILSCALE_CHANGE } from "@shared/tailscale";
@@ -66,6 +67,10 @@ export const SIZES_BELOW_100 = "sizesBelow100";
 export const COLOR_THEME = contractChange("color-theme");
 /** The person's own color themes in the look (`own-color-themes.md`). */
 export const OWN_COLOR_THEMES = contractChange("own-color-themes");
+/** An own theme's look beside its colors (`theme-looks.md`). */
+export const THEME_LOOKS = contractChange("theme-looks");
+/** What `unreadLook` names for a view without `theme-looks`: a field of each own theme, not of the look. */
+export const THEME_LOOKS_UNREAD = "ownColorThemes.look";
 export const AMBIENT_OWN_STYLES = contractChange("ambient-own-styles");
 /** Own styles past the 12 an older view reads (`ambient-own-styles-uncapped.md`). */
 export const AMBIENT_OWN_STYLES_UNCAPPED = contractChange("ambient-own-styles-uncapped");
@@ -107,8 +112,14 @@ export const COMPUTER_TAILNET = contractChange("computer-tailnet");
 export const BROWSER_DOOR_TAILNET = contractChange("browser-door-tailnet");
 /** What `unreadLook` names for a view without `browser-door-tailnet`, apart from a device's own caller. */
 export const BROWSER_CALLER_UNREAD = "browserTailscaleCaller";
+/** Whether any device may open the web address, and that address, on the browsers list (`browser-any-device.md`). */
+export const BROWSER_ANY_DEVICE = contractChange("browser-any-device");
+/** What `unreadLook` names for a view without `browser-any-device`. */
+export const BROWSER_ANY_DEVICE_UNREAD = "browserAnyDevice";
 /** Addresses a window gave its home, and Remove on one (`home-added-addresses.md`). */
 export const HOME_ADDED_ADDRESSES = contractChange("home-added-addresses");
+/** A Linux home's firewall at the browser door's port, beside where devices find it (`browser-door-firewall.md`). */
+export const BROWSER_DOOR_FIREWALL = contractChange("browser-door-firewall");
 /** A phone's own Tailscale on its device entry (`phone-tailscale.md`). */
 export const PHONE_TAILSCALE = contractChange(PHONE_TAILSCALE_CHANGE);
 /** The answers and push of where devices find a home, which an older desktop reads strictly. */
@@ -136,6 +147,10 @@ export const GOOGLE_ACCOUNTS = contractChange("google-accounts");
 export const GOOGLE_ACCOUNTS_UNREAD = "googleAccounts";
 /** The first Google account's connection id, the one an older view reads. */
 const FIRST_GOOGLE = "google";
+/** A view that reads Google Chat on the Google row (`google-chat.md`), which an older view reads strictly. */
+export const GOOGLE_CHAT = contractChange("google-chat");
+/** What `unreadLook` names for a view without `google-chat`. */
+export const GOOGLE_CHAT_UNREAD = "googleChat";
 /**
  * A view that reads the host an own app's code and secret go to in the
  * integrations view's `signingIn`, which an older view reads strictly.
@@ -147,6 +162,14 @@ export const X_INTEGRATION = contractChange("x-integration");
 export const DISCORD_INTEGRATION = contractChange("discord-integration");
 /** What `unreadLook` names for a view without `discord-integration`. */
 export const DISCORD_UNREAD = "discord";
+/** The accounts at cloud sandbox providers and their request (`cloud-sandboxes.md`). */
+export const CLOUD_INTEGRATION = contractChange("cloud-sandboxes");
+/** What `unreadLook` names for a view without `cloud-sandboxes`. */
+export const CLOUD_UNREAD = "cloudSandboxes";
+/** A panel's kind, the rows of the panels that offer actions (`panel-offers.md`). */
+export const PANEL_OFFERS = contractChange("panel-offers");
+/** What `unreadLook` names for a view without `panel-offers`. */
+export const PANEL_OFFERS_UNREAD = "panelOffers";
 
 /** A computer that runs work saves its own crew's work before its update (`work-update-saving.md`). */
 export const WORK_UPDATE_SAVING = contractChange("work-update-saving");
@@ -335,9 +358,14 @@ export const CARD_LIVE_READS = contractChange("card-live-reads");
 
 /** A note Infinitary wrote from its own copy, marked `appNote` (`card-app-note.md`). */
 export const CARD_APP_NOTE = contractChange("card-app-note");
+/** Whether a listed card has a thread (`card-has-thread.md`). */
+export const CARD_HAS_THREAD = contractChange("card-has-thread");
 
 /** The app's own card answered by the crewmate that asked (`card-answered-by-crewmate.md`). */
 export const CARD_ANSWERED_BY_CREWMATE = contractChange("card-answered-by-crewmate");
+
+/** A question its task's close took down, ended by the app (`card-ended-by-app.md`). */
+export const CARD_ENDED_BY_APP = contractChange("card-ended-by-app");
 
 /** A card's origin line naming a reply's source card and carrying `cardId` (`card-asked-replied.md`). */
 export const CARD_ASKED_REPLIED = contractChange("card-asked-replied");
@@ -498,17 +526,25 @@ export function lookFor(channel: string, value: unknown, unread: readonly string
     };
   }
   if (channel === "inf:settings:appearance:get") return appearanceFor(value, unread);
+  if (THEME_LIST_CHANNELS.has(channel) && unread.includes(THEME_LOOKS_UNREAD))
+    return withoutThemeLooks(value);
   if (
     unread.includes(CREW_GROUPING_NONE_UNREAD) &&
     (channel === "inf:settings:crew-grouping:get" || channel === "inf:settings:crew-grouping:set")
   )
     return (value as { grouping?: unknown }).grouping === "none" ? { grouping: "computer" } : value;
   if (ADDRESS_CHANNELS.has(channel)) return without(value, unread);
-  if (browsersRead(channel, unread) && "browsers" in value && Array.isArray(value.browsers))
-    return {
-      ...value,
-      browsers: value.browsers.map((browser) => without(browser, ["tailscaleCaller"])),
-    };
+  if (browsersRead(channel, unread) && "browsers" in value && Array.isArray(value.browsers)) {
+    const read = unread.includes(BROWSER_ANY_DEVICE_UNREAD)
+      ? without(value, ["anyDevice", "address"])
+      : value;
+    return unread.includes(BROWSER_CALLER_UNREAD)
+      ? {
+          ...(read as object),
+          browsers: value.browsers.map((browser) => without(browser, ["tailscaleCaller"])),
+        }
+      : read;
+  }
   if (devicesRead(channel, unread)) {
     const fields = DEVICE_FIELDS.filter((field) => unread.includes(field));
     // An update's question for the address carries the line by hand, and a
@@ -543,8 +579,11 @@ export function lookFor(channel: string, value: unknown, unread: readonly string
     };
     const view = value as Partial<Listed> & { view?: Listed };
     const strip = (whole: Listed): object => {
-      const read = unread.includes(DISCORD_UNREAD) ? withoutDiscord(whole) : whole;
-      const listed = unread.includes(GOOGLE_ACCOUNTS_UNREAD) ? firstGoogleOnly(read) : read;
+      const plain = unread.includes(CLOUD_UNREAD) ? withoutKind(whole, "cloud-sandboxes") : whole;
+      const known = unread.includes(DISCORD_UNREAD) ? withoutKind(plain, "discord") : plain;
+      const read = unread.includes(PANEL_OFFERS_UNREAD) ? withoutKind(known, "panel") : known;
+      const accounts = unread.includes(GOOGLE_ACCOUNTS_UNREAD) ? firstGoogleOnly(read) : read;
+      const listed = unread.includes(GOOGLE_CHAT_UNREAD) ? withoutGoogleChat(accounts) : accounts;
       const rowFields = [
         "runsRevision",
         "runsAt",
@@ -624,9 +663,12 @@ function withNarrowedKind(device: unknown): unknown {
   };
 }
 
-/** The browsers list's answer or push, for a view that cannot read the device a browser is open from. */
+/** The browsers list's answer or push, holding a field the view cannot read. */
 function browsersRead(channel: string, unread: readonly string[]): boolean {
-  return channel.startsWith("inf:browsers") && unread.includes(BROWSER_CALLER_UNREAD);
+  return (
+    channel.startsWith("inf:browsers") &&
+    (unread.includes(BROWSER_CALLER_UNREAD) || unread.includes(BROWSER_ANY_DEVICE_UNREAD))
+  );
 }
 
 /** A device list's answer or push, or a device's, holding a field or a system word the view cannot read. */
@@ -666,16 +708,39 @@ function firstGoogleOnly<
 }
 
 /**
- * The integrations view as a view without `discord-integration` reads it:
- * no Discord row and no Discord chip, since its strict view knows no such
- * kind and could not set one up.
+ * The integrations view as a view from before a kind reads it: no row and no
+ * chip of that kind, since its strict view knows no such kind and could not
+ * set one up.
  */
-function withoutDiscord<T extends { integrations: object[]; addable?: object[] }>(listed: T): T {
-  const other = (entry: object) => (entry as { kind?: unknown }).kind !== "discord";
+function withoutKind<T extends { integrations: object[]; addable?: object[] }>(
+  listed: T,
+  kind: IntegrationKind,
+): T {
+  const other = (entry: object) => (entry as { kind?: unknown }).kind !== kind;
   return {
     ...listed,
     integrations: listed.integrations.filter(other),
     ...(listed.addable ? { addable: listed.addable.filter(other) } : {}),
+  };
+}
+
+/**
+ * The Google rows as a view without `google-chat` reads them: no word of
+ * Chat, and no refusal where Chat's server was the only one off.
+ */
+function withoutGoogleChat<T extends { integrations: object[]; addable?: object[] }>(listed: T): T {
+  const plain = (entry: object): object => {
+    const { client } = entry as { client?: { withoutChat?: true; mcp?: { off?: string[] } } };
+    if (!client) return entry;
+    const { withoutChat: _chat, mcp, ...kept } = client;
+    const off = mcp?.off?.filter((service) => service !== "chat");
+    const told = mcp && off?.length !== 0 ? { mcp: { ...mcp, ...(off ? { off } : {}) } } : {};
+    return { ...entry, client: { ...kept, ...told } };
+  };
+  return {
+    ...listed,
+    integrations: listed.integrations.map(plain),
+    ...(listed.addable ? { addable: listed.addable.map(plain) } : {}),
   };
 }
 
@@ -684,6 +749,9 @@ function integrationRowsRead(channel: string, unread: readonly string[]): boolea
     (channel === "inf:integrations" || channel.startsWith("inf:integrations:")) &&
     (unread.includes(GOOGLE_ACCOUNTS_UNREAD) ||
       unread.includes(DISCORD_UNREAD) ||
+      unread.includes(GOOGLE_CHAT_UNREAD) ||
+      unread.includes(CLOUD_UNREAD) ||
+      unread.includes(PANEL_OFFERS_UNREAD) ||
       unread.includes("runsRevision") ||
       unread.includes("runsAt") ||
       unread.includes("outOfCredits") ||
@@ -700,14 +768,40 @@ function without(appearance: unknown, unread: readonly string[]): unknown {
   );
 }
 
+/** The answers that carry own themes outside the look: the own list, a joined one and the themes worked out. */
+const THEME_LIST_CHANNELS: ReadonlySet<string> = new Set([
+  "inf:settings:own-list:get",
+  "inf:settings:own-list:set",
+  "inf:settings:own-list:remove",
+  "inf:settings:own-list:join",
+  "inf:settings:own-themes:get",
+]);
+
+function withoutThemeLooks(value: object): object {
+  const list = "list" in value ? value.list : undefined;
+  if (list && typeof list === "object") return { ...value, list: withoutThemeLooks(list) };
+  return "themes" in value && Array.isArray(value.themes)
+    ? { ...value, themes: value.themes.map((theme) => without(theme, ["look"])) }
+    : value;
+}
+
 /**
  * The look a view reads: without the choices it cannot read, 100 for a size
  * below 100 it does not know, and no crew grouping, by computer, for a none it
  * does not know.
  */
 function appearanceFor(appearance: unknown, unread: readonly string[]): unknown {
-  const kept = without(appearance, unread);
-  if (!kept || typeof kept !== "object") return kept;
+  const read = without(appearance, unread);
+  if (!read || typeof read !== "object") return read;
+  const kept =
+    unread.includes(THEME_LOOKS_UNREAD) &&
+    "ownColorThemes" in read &&
+    Array.isArray(read.ownColorThemes)
+      ? {
+          ...read,
+          ownColorThemes: read.ownColorThemes.map((theme: unknown) => without(theme, ["look"])),
+        }
+      : read;
   const { size, crewGrouping } = kept as { size?: unknown; crewGrouping?: unknown };
   const sized =
     unread.includes(SIZES_BELOW_100) && typeof size === "number" && size < 100
@@ -736,6 +830,8 @@ function unreadFseventsdOps(reads: CardReads): string[] {
 export type CardReads = {
   updates: boolean;
   ended: boolean;
+  /** Whether the view reads a card the app ended (`CARD_ENDED_BY_APP`). */
+  endedByApp?: boolean;
   annotations: boolean;
   files: boolean;
   /** Whether the view reads a card file's origin (`MERGE_CARD_FILES`). */
@@ -770,6 +866,8 @@ export type CardReads = {
   modelEffort?: boolean;
   /** Whether the view reads `appNote` on Infinitary's own notes (`CARD_APP_NOTE`). */
   appNote?: boolean;
+  /** Whether the view reads `hasThread` on a listed card (`CARD_HAS_THREAD`). */
+  hasThread?: boolean;
 };
 
 function askedFor(asked: unknown, readsAskedReplied: boolean): unknown {
@@ -778,6 +876,16 @@ function askedFor(asked: unknown, readsAskedReplied: boolean): unknown {
   if (rest.kind !== "replied") return rest;
   const { kind: _kind, card: _card, ...plain } = rest;
   return plain;
+}
+
+/**
+ * An older view reads who ended a card as a closed set and draws only the
+ * card's line, so a card the app ended reaches it as the first mate's.
+ */
+function endedFor(ended: unknown, reads: CardReads): unknown {
+  if (reads.endedByApp || (ended as { by?: unknown } | undefined)?.by !== "host") return ended;
+  const { note: _note, ...plain } = ended as Record<string, unknown>;
+  return { ...plain, by: "firstmate" };
 }
 
 /**
@@ -799,10 +907,12 @@ export function legacyCardSnapshot(value: unknown, reads: CardReads): unknown {
       actions,
       asked,
       appNote,
+      hasThread,
       ...card
     }) => ({
       ...card,
       ...(reads.appNote && appNote !== undefined ? { appNote } : {}),
+      ...(reads.hasThread && hasThread !== undefined ? { hasThread } : {}),
       ...(reads.modelEffort && modelEffort !== undefined ? { modelEffort } : {}),
       ...(asked !== undefined ? { asked: askedFor(asked, reads.askedReplied === true) } : {}),
       ...(!reads.planSteps && typeof card.body === "string"
@@ -810,7 +920,7 @@ export function legacyCardSnapshot(value: unknown, reads: CardReads): unknown {
         : {}),
       actions: withoutFseventsdAction(actions, unreadFseventsdOps(reads)),
       ...(reads.updates ? { currentUpdateId, currentUpdateSeen } : {}),
-      ...(reads.ended ? { ended } : {}),
+      ...(reads.ended ? { ended: endedFor(ended, reads) } : {}),
       ...(reads.files && files
         ? {
             files: (files as { origin?: unknown; kind?: unknown }[]).map(
@@ -839,6 +949,7 @@ function readsEveryCardField(reads: CardReads): boolean {
   return (
     reads.updates &&
     reads.ended &&
+    reads.endedByApp === true &&
     reads.files &&
     reads.fileOrigins &&
     reads.fileKinds === true &&
@@ -849,7 +960,8 @@ function readsEveryCardField(reads: CardReads): boolean {
     reads.fseventsdAutomatic === true &&
     reads.askedReplied === true &&
     reads.modelEffort === true &&
-    reads.appNote === true
+    reads.appNote === true &&
+    reads.hasThread === true
   );
 }
 

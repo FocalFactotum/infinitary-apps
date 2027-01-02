@@ -1,6 +1,6 @@
 import type { BatchChange } from "@shared/batches";
 import { englishOf } from "@shared/i18n/said";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { passed, REPO, running, setup } from "../../../tests/helpers/batchesHarness";
 import { START_TRIES_MS } from "./asks";
 import { BATCH_WORDS } from "./batches";
@@ -99,6 +99,8 @@ async function answeredNow(press: Promise<unknown>): Promise<unknown> {
   return answer;
 }
 
+afterEach(() => vi.restoreAllMocks());
+
 describe("a press while a pass runs", () => {
   it("answers Start now at once, shows it starting, and forms the batch once the pass ends", async () => {
     const at = await passRunning();
@@ -166,6 +168,63 @@ describe("a press while a pass runs", () => {
     expect(home.record().paused).toBeDefined();
     expect(home.record().open).toBeUndefined();
     expect(home.heard.combinedOn).toHaveLength(combines);
+  });
+
+  // INF-19761: a write goes through "while a batch pass runs long", here the pass the press asked.
+  it("starts the one batch it asked for though an approval joins the line while that batch combines", async () => {
+    const home = await gapRunning();
+    const combines = home.heard.combinedOn.length;
+    const letGo = home.slowRead("combine");
+    const axis = { ...LEGEND, taskId: "t-axis", branch: "inf/chart-axis", head: "3".repeat(40) };
+    await home.batches.control(REPO, { control: "start-now" });
+    await settle();
+    expect(home.heard.combinedOn).toHaveLength(combines + 1);
+    expect(await answeredNow(home.approve(axis))).toBeUndefined();
+
+    letGo();
+    await home.pass();
+    expect(home.heard.combinedOn).toHaveLength(combines + 1);
+    expect(home.open()).toMatchObject({ number: 32, members: [{ taskId: LEGEND.taskId }] });
+    expect(home.record().line).toMatchObject([{ taskId: axis.taskId }]);
+    expect(shown(home).starting).toBeUndefined();
+    expect(shown(home).startFailed).toBeUndefined();
+  });
+
+  // The review of INF-19761 found this Stop undone: its Start now was carried out a second time.
+  it("leaves a batch stopped that its Start now still followed when Stop was pressed", async () => {
+    const home = await gapRunning();
+    const letGo = home.slowRead("checks");
+    await home.batches.control(REPO, { control: "start-now" });
+    await settle();
+    const { number, head } = home.open();
+    expect(number).toBe(32);
+    expect(
+      await answeredNow(home.batches.control(REPO, { control: "stop", head })),
+    ).toBeUndefined();
+
+    letGo();
+    await home.pass();
+    expect(home.record().open).toBeUndefined();
+    expect(home.record().paused).toBeDefined();
+    expect(home.record().line).toMatchObject([{ taskId: LEGEND.taskId }]);
+    expect(home.host.pulls.size).toBe(2);
+    expect(shown(home).startFailed).toBeUndefined();
+  });
+
+  it("forms no batch from a line it was combining when a Pause was pressed", async () => {
+    const home = setup();
+    const letGo = home.slowRead("combine");
+    void home.approve(PARSER);
+    await settle();
+    expect(home.heard.combinedOn).toHaveLength(1);
+    expect(await answeredNow(home.batches.control(REPO, { control: "pause" }))).toBeUndefined();
+    expect(home.record().paused).toBeDefined();
+
+    letGo();
+    await home.pass();
+    expect(home.record().open).toBeUndefined();
+    expect(home.record().line).toMatchObject([{ taskId: PARSER.taskId }]);
+    expect(home.heard.pushes).toEqual([]);
   });
 });
 
@@ -303,6 +362,96 @@ describe("a batch whose push the time limit cut", () => {
     expect(home.host.pulls.size).toBe(1);
   });
 
+  // Intent: the ask to check that a failed push never loses the combine behind it, after a batch
+  // was combined again for two minutes when its push failed.
+  it.each(["limit", "ssh", "https", "unavailable"] as const)(
+    "reads back and sends again a push that got no answer (%s), and combines nothing again",
+    async (how) => {
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const home = setup();
+      home.silencePushes(how);
+      home.cutPushes("lost", "lands-later");
+      await home.approve(PARSER);
+      await home.pass();
+      await home.pass();
+      expect(home.open()).toMatchObject({ number: 31 });
+      expect(home.heard.combinedOn).toHaveLength(1);
+      expect(home.heard.pushes).toHaveLength(1);
+      const said = warned.mock.calls.map(([line]) => String(line));
+      expect(said).toEqual([
+        expect.stringContaining(
+          `the push of ${home.open().branch} at ${home.open().head} was not answered yet`,
+        ),
+      ]);
+    },
+  );
+
+  // Intent: a push the host refuses is forgotten, and a Start now says why at once (docs/forge.md,
+  // "A push that is cut"), whichever exit code git ends the refusal with. The words are
+  // git's, OpenSSH's, GitHub's and GitLab's own.
+  it.each([
+    {
+      refused: "at the first request",
+      code: 128,
+      reason:
+        "fatal: unable to access 'https://github.com/acme/meter.git/': The requested URL returned error: 403",
+      after: [],
+    },
+    {
+      refused: "for its key",
+      code: 128,
+      reason: "git@github.com: Permission denied (publickey).",
+      after: ["fatal: Could not read from remote repository."],
+    },
+    {
+      refused: "for a key that only reads",
+      code: 128,
+      reason: "ERROR: The key you are authenticating with has been marked as read only.",
+      after: ["fatal: Could not read from remote repository."],
+    },
+    {
+      refused: "by a host that marks its lines",
+      code: 128,
+      reason: "remote: ERROR: You are not allowed to push code to this project.",
+      after: ["fatal: Could not read from remote repository."],
+    },
+    {
+      refused: "as it was sent",
+      code: 1,
+      reason: "error: RPC failed; HTTP 413 curl 22 The requested URL returned error: 413",
+      after: [
+        "send-pack: unexpected disconnect while reading sideband packet",
+        "fatal: the remote end hung up unexpectedly",
+      ],
+    },
+  ])("fails a Start now at once when the push was refused $refused", async (refusal) => {
+    const home = await gapRunning();
+    home.refusePushes([refusal.reason, ...refusal.after].join("\n"), refusal.code);
+    await home.batches.control(REPO, { control: "start-now" });
+    await home.pass();
+    expect(home.record().pushing).toBeUndefined();
+    expect(shown(home).starting).toBeUndefined();
+    expect(shown(home).startFailed?.reason).toContain(
+      refusal.reason.replace(/^git@|^remote: /, ""),
+    );
+  });
+
+  it("keeps the combined batch while the branch cannot be read back after a refusal", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const home = setup();
+    home.refusePushes(" ! [remote rejected] batch -> batch (Internal Server Error)");
+    vi.spyOn(home.forge, "branchHead").mockRejectedValue(new Error("no connection"));
+    await home.approve(PARSER);
+    await home.pass();
+    const kept = home.record().pushing?.head;
+    expect(kept).toBeDefined();
+    vi.mocked(home.forge.branchHead as () => Promise<string>).mockRestore();
+    home.refusePushes(undefined);
+    await home.pass();
+    expect(home.open().head).toBe(kept);
+    expect(home.heard.combinedOn).toHaveLength(1);
+  });
+
   it("keeps a Start now starting while its push is sent again, and says so once it tried for ten minutes", async () => {
     const home = await gapRunning();
     const combines = home.heard.combinedOn.length;
@@ -338,6 +487,30 @@ describe("a batch whose push the time limit cut", () => {
     expect(home.members()).toEqual([LEGEND.taskId]);
     expect(home.open().branch).not.toBe(kept?.branch);
     expect(home.host.pulls.size).toBe(1);
+  });
+
+  // Intent: the captain's approved plan for the outside request #1080 (INF-19800).
+  it("carries a kept push on under a story's new title, and combines again for a new commit message", async () => {
+    const { at: _approved, ...story } = PARSER;
+    const title = "Read dates with their time zone";
+    for (const [words, combines] of [
+      [{ title, squashSubject: PARSER.title }, 1],
+      [{ title }, 2],
+    ] as const) {
+      const home = setup();
+      home.cutPushes("lost", "lost", "lost");
+      await home.approve(PARSER);
+      await home.pass();
+      const kept = home.record().pushing?.head;
+      expect(kept).toBeDefined();
+      await home.batches.revise(REPO, { ...story, ...words });
+      await home.pass();
+      await home.pass();
+      expect(home.heard.combinedOn).toHaveLength(combines);
+      expect(home.open().head === kept).toBe(combines === 1);
+      expect(home.open().members.map((member) => member.title)).toEqual([title]);
+      expect(home.host.pulls.get(31)?.title).toBe(title);
+    }
   });
 
   it("holds a new batch's kept push while new batches are paused", async () => {

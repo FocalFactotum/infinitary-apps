@@ -54,6 +54,8 @@ export const FRAME_PICTURE_SCRIPT = `  var STRIP_SHOWN = ${PICTURE_STRIP_SHOWN};
     var start = holder ? holder.getAttribute("data-inf-target") : null;
     if (start === null || !/^\\d+$/.test(start)) return picture;
     picture.part = Number(start);
+    var drawn = drawnAround(element, 0, holder, drawnClean(picture.alt));
+    if (drawn) picture.drawn = drawn;
     if (holder !== element) {
       var of = partPictures(holder).indexOf(element);
       if (of >= 0) picture.of = of + 1;
@@ -102,13 +104,18 @@ export const FRAME_PICTURE_SCRIPT = `  var STRIP_SHOWN = ${PICTURE_STRIP_SHOWN};
     return (element.textContent || "").replace(/\\s+/g, " ").trim();
   }
   // What the card calls a picture's place, so the viewer can say which of two
-  // near-identical pictures is After: the header cell above its table column,
-  // counting spanned columns, else the nearest heading before it.
+  // near-identical pictures is After: its option's number and words, else the
+  // header cell above its table column, counting spanned columns, else the
+  // nearest heading before it.
   function whereOf(picture) {
     // A Before and After pair the bridge drew keeps its side's header words (FRAME_COMPARE_SCRIPT).
     var compared = picture.closest("[data-inf-compare-where]");
     var side = compared ? compared.getAttribute("data-inf-compare-where") : "";
     if (side) return side.slice(0, WHERE_MAX);
+    var option = picture.closest(".inf-option");
+    var heading = option ? option.querySelector("figcaption") : null;
+    var offered = heading ? wordsOf(heading) : "";
+    if (offered) return offered.slice(0, WHERE_MAX);
     var cell = picture.closest("td, th");
     var table = cell ? cell.closest("table") : null;
     var head = table ? table.querySelector("thead tr") || table.rows[0] : null;
@@ -213,7 +220,7 @@ export const FRAME_PICTURE_SCRIPT = `  var STRIP_SHOWN = ${PICTURE_STRIP_SHOWN};
       button.type = "button";
       button.setAttribute("data-inf-demo-play", "");
       button.setAttribute("aria-label", "Play the demo" + (demo.sound ? " with sound" : "") + ", " + seconds + (seconds === 1 ? " second" : " seconds"));
-      button.textContent = "Play \u00b7 " + seconds + " s" + (demo.sound ? " \u00b7 sound" : "");
+      button.textContent = "Play\u2003" + seconds + " s" + (demo.sound ? "\u2003sound" : "");
       demo.poster.insertAdjacentElement("afterend", button);
       drawn = true;
     }

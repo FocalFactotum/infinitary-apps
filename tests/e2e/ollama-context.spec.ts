@@ -1,4 +1,5 @@
 import { expect, type Locator, test } from "@playwright/test";
+import { SEAT_COMMAND_TOOL_NAME } from "../../src/core/axi/seatCommands";
 import { FIRSTMATE_FAILURE_TITLE } from "../../src/core/orchestrator/hostCards";
 import {
   DEFAULT_LOCAL_ORCHESTRATOR_SETTING,
@@ -66,7 +67,9 @@ test("selecting a base Ollama model creates a hidden alias and serves a visible 
         (r) => model.aliases.has(r.model) && r.truncate === false && r.shift === false,
       ),
     ).toBe(true);
-    expect(model.requests[0]?.tools?.some((tool) => tool.function.name === "emit_card")).toBe(true);
+    expect(
+      model.requests[0]?.tools?.some((tool) => tool.function.name === SEAT_COMMAND_TOOL_NAME),
+    ).toBe(true);
     await expectNoCard(app.page, FIRSTMATE_FAILURE_TITLE);
     await app.page.getByRole("button", { name: "Settings", exact: true }).click();
     await app.page.getByRole("tab", { name: "General", exact: true }).click();
@@ -141,6 +144,7 @@ test("Retry replays the ask, and a successful operation ends on its answer card"
     await waitForFirstmateIdle(app.page);
     await expectNoCard(app.page, FIRSTMATE_FAILURE_TITLE);
     await noteDone(app.page).click();
+    await expectNoCard(app.page, "Four");
     phase = "operate";
     await askFirstmate(app.page, "switch to the light theme");
     await expect(app.page.locator("body")).toHaveAttribute("data-theme", "light");

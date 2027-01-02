@@ -7,6 +7,7 @@ import {
   type EnvironmentSpec,
   type Method,
   type Methods,
+  PROTOCOL_VERSION,
   providerFailed,
   refused,
   specDigest,
@@ -25,10 +26,11 @@ import { type Connection, DriverHost, type HostSpec } from "./driverHost";
  */
 
 const FACTS: DriverFacts = {
-  protocolVersion: "0.1",
+  protocolVersion: PROTOCOL_VERSION,
   driver: { name: "careless", version: "1" },
   platforms: [{ os: "linux", arch: "arm64" }],
   isolation: "vm",
+  provider: null,
   capabilities: {
     base: ["image"],
     exec: { liveInput: true },
@@ -92,6 +94,10 @@ class CarelessDriver {
         this.environments.delete(id);
         return {};
       },
+      "environment/pause": ({ id }) => this.environments.get(id) as Environment,
+      "environment/resume": ({ id }) => this.environments.get(id) as Environment,
+      "environment/stop": ({ id }) => this.environments.get(id) as Environment,
+      "environment/start": ({ id }) => this.environments.get(id) as Environment,
       "lease/renew": ({ id }) => this.environments.get(id) as Environment,
     };
     return {

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { deferred } from "../../../tests/helpers/deferred";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { git } from "./git";
+import { markTaskBranch } from "./taskBranches";
 
 // Integration fence: imports the Git runner and resolves actual filesystem
 // aliases. The ordering cases measured 5 ms together; no Git child is launched.
@@ -19,9 +20,12 @@ vi.mock("./gitProcess", () => ({
 }));
 // Resolve real aliases without leaving filesystem callbacks pending when the
 // test observes admission order at the next event-loop turn.
-vi.mock("node:fs/promises", async () => {
+vi.mock("node:fs/promises", async (importOriginal) => {
   const { realpathSync } = await import("node:fs");
-  return { realpath: async (path: string) => realpathSync(path) };
+  return {
+    ...(await importOriginal<typeof import("node:fs/promises")>()),
+    realpath: async (path: string) => realpathSync(path),
+  };
 });
 vi.mock("../hostEnv", () => ({
   // The app's own git, which the runner starts without asking its version first.
@@ -94,6 +98,53 @@ it("orders worktree commands across checkout aliases until the first process exi
     await Promise.all([first, ...queued]);
   }
   expect(calls).toEqual([["worktree", "add", "first"], ...commands]);
+});
+
+// Git writes `.git/config` for both and fails the second writer, at once
+// before git 2.56. A refused mark fails its task's start, which nothing tries
+// again by itself.
+it.each([
+  {
+    first: "a deletion",
+    commands: [
+      ["branch", "-D", "inf/finished"],
+      ["config", "branch.inf/starting.infinitaryTask", "starting"],
+    ],
+  },
+  {
+    first: "a mark",
+    commands: [
+      ["config", "branch.inf/starting.infinitaryTask", "starting"],
+      ["branch", "-D", "inf/finished"],
+    ],
+  },
+])("deletes one task's branch and marks another's in turn, $first first", async ({ commands }) => {
+  const repo = repository();
+  const entered = deferred<void>();
+  const release = deferred<string>();
+  const calls: string[][] = [];
+  runner(new Map([[repo.root, repo.common]]), async (args) => {
+    calls.push(args);
+    if (calls.length > 1) return "";
+    entered.resolve();
+    return release.promise;
+  });
+  const run = (args: string[]) =>
+    args[0] === "branch"
+      ? git(repo.root, args)
+      : markTaskBranch(repo.root, "inf/starting", "starting");
+  const [begun, queued] = commands as [string[], string[]];
+  const first = run(begun);
+  await entered.promise;
+  const second = run(queued);
+  try {
+    await setImmediate();
+    expect(calls).toEqual([begun]);
+  } finally {
+    release.resolve("");
+    await Promise.all([first, second]);
+  }
+  expect(calls).toEqual(commands);
 });
 
 it("does not hold another repository or ordinary git reads behind a worktree command", async () => {

@@ -27,6 +27,7 @@ import {
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { seedDelivery } from "../../../tests/helpers/taskDelivery";
 import { attachmentPath, keepImages } from "../attachments";
+import { APP_COMMAND_TOOL_NAME } from "../axi/names";
 import { CONTRACT_CHANGES } from "../connection/contractChanges";
 import { createCrewmateTranscriptResolver } from "../observe/transcriptSource";
 import { initOverflowDir, type MessageFile, withPastedFiles } from "../overflow";
@@ -37,6 +38,8 @@ import {
   crewmateSessionsDir,
 } from "../paths";
 import { crewmateComputersNote } from "../pi/piResources";
+import { parseTaskEntries } from "../pi/taskEntryPages";
+import { parseTasksQueryText } from "../pi/taskQueryReads";
 import { Runbooks } from "../runbooks/runbooks";
 import { forkChildProcess } from "../sql/forkChildProcess";
 import { CrewTranscripts } from "../tasks/crewTranscript";
@@ -256,7 +259,7 @@ describe("a task that runs on a computer that runs work", () => {
   // cards would read a write on someone else's card as its own card shown,
   // so the home refuses it before anything is saved.
   it("refuses a write on someone else's card from a computer before shared cards, saving nothing", async () => {
-    const at = await world(undefined, { changes: [] });
+    const at = await world(undefined, { changes: ["app-command-tool"] });
     const home = at.home();
     // Its hello has arrived; a list with no names is sent as none at all.
     await expect.poll(() => home.devices.version(at.deviceId)?.contract).toBe(PROTOCOL_VERSION);
@@ -330,13 +333,13 @@ describe("a task that runs on a computer that runs work", () => {
       getRunbookStates: () => ({}),
       setRunbookStates: () => {},
     });
-    const at = await world(undefined, { changes: [], runbooks });
+    const at = await world(undefined, { changes: ["app-command-tool"], runbooks });
     model([{ text: "The bundled guidance reached this computer." }]);
     await at.start("t-runbooks-major");
     await expect
       .poll(() => at.home().tasks.get("t-runbooks-major")?.outcome)
       .toBe("The bundled guidance reached this computer.");
-    expect(at.home().devices.version(at.deviceId)?.changes ?? []).toEqual([]);
+    expect(at.home().devices.version(at.deviceId)?.changes).toEqual(["app-command-tool"]);
     const request = JSON.stringify(api.requests);
     expect(request).toContain("Runbook resources:");
     expect(request).toContain("lessons");
@@ -461,7 +464,7 @@ describe("a task that runs on a computer that runs work", () => {
     expect(readFileSync(atHome)).toEqual(readFileSync(found));
     expect(statSync(atHome).mode & 0o777).toBe(0o600);
     expect(home.tasks.get("t-find")?.outcome).toContain(
-      `Files handed on, kept for steer_crewmate files_from ${home.tasks.get("t-find")?.key}: ${kept}`,
+      `Files handed on, kept for infinitary-crew-axi steer files_from ${home.tasks.get("t-find")?.key}: ${kept}`,
     );
     model([{ text: "Using it." }]);
     const words = await home.supervisor.sessions.handFiles("t-find", "t-wait");
@@ -520,17 +523,18 @@ describe("a task that runs on a computer that runs work", () => {
     )
       .trim()
       .split("\n")
-      .map(
-        (line) =>
-          JSON.parse(line) as { channel: string; answer?: { rows: Record<string, unknown>[] } },
-      );
+      .map((line) => JSON.parse(line) as { channel: string; answer?: { text: string } });
     const replies = calls
-      .filter((call) => call.channel === "inf:work:tasks")
-      .map((call) => call.answer);
+      .filter((call) => call.channel === "inf:work:read-tasks")
+      .map((call) => call.answer?.text ?? "");
+    // The home keeps and sends the words each read shows, never the whole rows (INF-24861).
     expect(replies).toHaveLength(2);
-    expect(replies[0]?.rows[0]).toMatchObject({ task_id: target.id, key: target.key });
-    expect(replies[0]?.rows[0]).not.toHaveProperty("timeline");
-    expect(replies[1]?.rows[0]?.timeline).toEqual(expected);
+    const ordinary = parseTasksQueryText(replies[0] ?? "");
+    expect(ordinary.rows[0]).toMatchObject({ task_id: target.id, key: target.key });
+    expect(ordinary.rows[0]).not.toHaveProperty("timeline");
+    expect(ordinary.omitted.map(({ field }) => field)).not.toContain("timeline");
+    expect(parseTaskEntries(replies[1] ?? "")?.entries).toEqual(expected.toReversed());
+    expect(calls.map((call) => call.channel)).not.toContain("inf:work:tasks");
     console.info("Placed on-ask history replies", JSON.stringify({ task: target.key, replies }));
   });
 
@@ -553,7 +557,10 @@ describe("a task that runs on a computer that runs work", () => {
     });
     const brief = api.requests[requests];
     expect(said(brief)).toContain("Fix the footer.");
-    expect(JSON.stringify(brief?.body.system)).toContain(at.folders("t-first").evidence);
+    // The folders there reach it in its first turn, since the prompt is the same for every task.
+    expect(said(brief)).toContain(
+      `Your evidence folder is ${at.folders("t-first").evidence} (create if missing).`,
+    );
     // It is told which computer it is on (INF-567: "hmm this is because we
     // set this up on my macbook?"), so a folder path from the home reads as
     // naming nothing there. It reads them in its first turn, not its stamped
@@ -572,7 +579,11 @@ describe("a task that runs on a computer that runs work", () => {
       expect.objectContaining({ type: "task_started", taskId: "t-first", machineId: at.deviceId }),
     );
     expect(home.events).toContainEqual(
-      expect.objectContaining({ type: "tool_start", taskId: "t-first", toolName: "report" }),
+      expect.objectContaining({
+        type: "tool_start",
+        taskId: "t-first",
+        toolName: APP_COMMAND_TOOL_NAME,
+      }),
     );
     const there = at.folders("t-first").sessions;
     const [file] = readdirSync(there);
@@ -945,7 +956,7 @@ describe("a task that runs on a computer that runs work", () => {
     });
     await expect
       .poll(() => home.cards().find((card) => card.taskId === "t-lines")?.body)
-      .toContain("+1 added · −0 deleted");
+      .toContain("+1 added\u2003−0 deleted");
     expect(home.tasks.get("t-lines")?.delivery?.changeLines).toMatchObject({
       head: first,
       base: project.main,
@@ -978,7 +989,7 @@ describe("a task that runs on a computer that runs work", () => {
     seedDelivery(home.tasks, "t-lines", { headSha: second, ci: "green", ciAt: Date.now() });
     await expect
       .poll(() => home.cards().find((card) => card.taskId === "t-lines")?.body)
-      .toContain("+2 added · −0 deleted");
+      .toContain("+2 added\u2003−0 deleted");
     expect(home.tasks.get("t-lines")?.delivery?.changeLines).toMatchObject({
       head: second,
       base: first,
@@ -1000,8 +1011,18 @@ describe("a task that runs on a computer that runs work", () => {
               title: "The batch did not pass",
               body: "<p>One test group failed, and the batch repair owns the fix.</p>",
               actions: [
-                { id: "look-deeper", label: "Look deeper", default: true },
-                { id: "leave-it", label: "Leave it here", declines: true },
+                {
+                  id: "look-deeper",
+                  label: "Look deeper",
+                  follows: "Its author takes it from here.",
+                  default: true,
+                },
+                {
+                  id: "leave-it",
+                  label: "Leave it here",
+                  follows: "Its author takes it from here.",
+                  declines: true,
+                },
               ],
             },
           },

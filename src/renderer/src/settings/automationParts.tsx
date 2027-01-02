@@ -1,4 +1,4 @@
-import { automationEventWords } from "@shared/automationWords";
+import { automationEventFactOf, automationEventWhen } from "@shared/automationWords";
 import * as m from "@shared/i18n/messages.generated";
 import type { IntegrationEventView, IntegrationsView } from "@shared/integrations";
 import type React from "react";
@@ -26,7 +26,7 @@ export const SELECT_STYLE: React.CSSProperties = {
   fontSize: "var(--text-base)",
   color: "var(--fg-1)",
   background: "var(--surface-input)",
-  border: "1px solid var(--line-1)",
+  border: "1px solid var(--field-line, var(--line-1))",
   borderRadius: "var(--radius-m)",
   padding: "9px 10px",
   minWidth: 0,
@@ -36,7 +36,7 @@ export const TEXTAREA_STYLE: React.CSSProperties = {
   fontSize: "var(--text-base)",
   color: "var(--fg-1)",
   background: "var(--surface-input)",
-  border: "1px solid var(--line-1)",
+  border: "1px solid var(--field-line, var(--line-1))",
   borderRadius: "var(--radius-m)",
   padding: "9px 14px",
   resize: "vertical",
@@ -105,7 +105,7 @@ export function listenableOf(
     const labels = labelsOf(integration);
     return (integration.events ?? []).map((event) => ({
       value: `${integration.id}/${event.name}`,
-      when: automationEventWords(event.label, integration.name),
+      when: automationEventWhen(automationEventFactOf(integration, event)),
       label: m.settingsAutomationEventIn({
         event: integrationEventLabel(integration, event),
         integration: integration.name,

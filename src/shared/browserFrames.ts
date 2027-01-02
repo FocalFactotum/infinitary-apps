@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { withSwipes } from "./browserSwipes";
 import { APP_FRAME_SCHEME } from "./csp";
+import { FRAME_LIB_HOST, FRAME_LIB_VERSION_HOST_PREFIX } from "./plugins/frameLib";
 
 /**
  * Frames in a paired browser (docs/browser-door.md, "Frames"): a browser
@@ -13,6 +15,19 @@ export const BROWSER_FRAME_PATH = "/frame/";
 
 /** A browser's frame key: random, kept by the home for that browser while it is paired. */
 export const browserFrameKeySchema = z.string().regex(/^[A-Za-z0-9_-]{32}$/);
+
+const KEPT_HOST = new RegExp(
+  `^${BROWSER_FRAME_PATH}[^/]+/(?:${FRAME_LIB_HOST}|${FRAME_LIB_VERSION_HOST_PREFIX}[0-9a-f]{16}|fonts)/`,
+);
+
+/**
+ * Whether a browser keeps what the door answers at `path`: the app's own
+ * panel modules and typefaces, which one key never names with other bytes,
+ * since the key goes when the app's run does and one run has one build.
+ */
+export function browserKeepsFrameFile(path: string): boolean {
+  return KEPT_HOST.test(path);
+}
 
 const SCHEME_URL = `${APP_FRAME_SCHEME}://`;
 // A host alone as a policy source (`font-src app-frame://fonts`) admits every path on it; at the
@@ -67,7 +82,7 @@ export function windowFrameDocument(html: string): string {
   const base = windowFrameBase();
   if (!base) return html;
   const marked = new RegExp(`(\\sdata-inf-[a-z-]+=["'])${escapeRegExp(base)}`, "g");
-  return html
+  return withSwipes(html)
     .split(SCRIPT_ELEMENT)
     .map((part, index) =>
       index % 2 === 1 ? part : inBrowserFrames(part, base).replace(marked, `$1${SCHEME_URL}`),

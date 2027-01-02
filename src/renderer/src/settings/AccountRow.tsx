@@ -2,9 +2,15 @@ import { ACCOUNT_LABEL_MAX, type AccountView, standingCutOff } from "@shared/acc
 import type { AccountBudget } from "@shared/budget";
 import { isCustomApiProvider } from "@shared/customApi";
 import { hereAs } from "@shared/deviceNames";
+import { FACT_GAP } from "@shared/factGap";
 import * as m from "@shared/i18n/messages.generated";
 import { CLAUDE_PROVIDER_ID, isOneActiveProvider } from "@shared/providers";
-import { allowanceProviderOf, type QuotaProviderView, savedResetsNow } from "@shared/quota";
+import {
+  allowanceProviderOf,
+  learnsCredits,
+  type QuotaProviderView,
+  savedResetsNow,
+} from "@shared/quota";
 import type React from "react";
 import { useEffect, useState } from "react";
 import { SpendLine } from "../accounts/AccountSpend";
@@ -12,9 +18,10 @@ import { rowSaysMonth } from "../accounts/accountSpendWords";
 import { menuItemForUseOn, type UseOnOffer, UseOnPanel, UseOnTag } from "../accounts/UseOnPanel";
 import { PrivateText } from "../app/PrivateText";
 import type { RowMenuItem } from "../design";
-import { Button, Input, QuotaMicroMeter, RowMenu, StatusDot } from "../design";
+import { Button, Input, NamesFold, QuotaMicroMeter, RowMenu, StatusDot } from "../design";
 import { useOverflowTitle } from "../design/core/overflowTitle";
 import { useRestLabel } from "../design/core/restLabel";
+import { useMinute } from "../design/core/useMinute";
 import { useHereAs } from "../devices/useFirstMatePlace";
 import {
   AllowanceReaderSheet,
@@ -67,7 +74,11 @@ export function keepGoingItem(
   updateOff?: string,
 ): RowMenuItem {
   const provider = allowanceProviderOf(account.providerId);
-  const off = !account.keepGoingOnCredits && quotaRow?.credits?.state === "off";
+  // A learned state is one refusal's word, which only another try can change.
+  const off =
+    !account.keepGoingOnCredits &&
+    quotaRow?.credits?.state === "off" &&
+    !(provider && learnsCredits(provider));
   return {
     id: "keep-going",
     label: m.settingsSubscriptionsMenuKeepGoing(),
@@ -228,12 +239,9 @@ export type AccountOff = {
   reader?: string;
 };
 
-/** A row's mono tag beside its name: the first mate's account, or its allowance reader. */
+/** A row's tag beside its name: the first mate's account, or its allowance reader. */
 const TAG_STYLE: React.CSSProperties = {
-  fontFamily: "var(--font-mono)",
   fontSize: 10,
-  letterSpacing: "var(--tracking-label)",
-  textTransform: "uppercase",
   color: "var(--fg-2)",
   border: "1px solid var(--line-2)",
   borderRadius: "var(--radius-s)",
@@ -261,6 +269,7 @@ export function AccountRow({
   onSetEnabled,
   onDisconnect,
   onSignIn,
+  onTryAgain,
   onSignInAnother,
   onRetry,
   onShowModels,
@@ -300,6 +309,8 @@ export function AccountRow({
   onSetEnabled: (enabled: boolean) => void;
   onDisconnect: () => void;
   onSignIn: () => void;
+  /** Tries an address that refused the request again; absent where the row names none. */
+  onTryAgain?: () => void;
   /**
    * Signs in with another account of the provider's, skipping the sign-in
    * its program already holds (Antigravity's "Sign in with another Google
@@ -380,6 +391,8 @@ export function AccountRow({
   const budgetOpen = useBudgetSheet((state) => state.open === account.id);
   // On a computer that runs work, its terminal is not the person's: a row
   // there names that computer's sign-in instead (below).
+  // A limit's reset can pass while the page stays open and nothing new is read.
+  useMinute();
   const view = groupRowView(account, quotaRow, Date.now(), place !== undefined);
   // Its words say "this computer" of the computer the account is on.
   if (view.stateText)
@@ -396,7 +409,7 @@ export function AccountRow({
   ) {
     view.sub = [view.sub, m.settingsSubscriptionsClaudeSignIn({ here: place })]
       .filter(Boolean)
-      .join(" · ");
+      .join(FACT_GAP);
   }
   const repeated =
     view.dotLabel === m.settingsSubscriptionsPaused() &&
@@ -549,7 +562,7 @@ export function AccountRow({
               <>
                 <span className="fm-subs-label">
                   <span className="fm-subs-name" data-account-name="">
-                    <span className="fm-subs-prov-inline">{providerName} · </span>
+                    <span className="fm-subs-prov-inline">{`${providerName}${FACT_GAP}`}</span>
                     <PrivateText text={account.label} />
                   </span>
                   {/* A one-at-a-time provider's account in use shows by its lit stop, in a group. */}
@@ -603,7 +616,7 @@ export function AccountRow({
               pace={meter.pace}
               {...(meter.resetText ? { resetText: meter.resetText } : {})}
               {...(meter.clock !== undefined ? { clockPercent: meter.clock } : {})}
-              stale={view.kind === "stale"}
+              stale={meter.stale}
             />
           ))}
           {view.verdict && (
@@ -639,6 +652,17 @@ export function AccountRow({
           )}
           {rowSaysMonth(account) && (
             <SpendLine className="fm-subs-credits" accountId={account.id} />
+          )}
+          {view.tryAgain && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onTryAgain}
+              off={Boolean(off.signIn)}
+              note={off.signIn}
+            >
+              {m.accountsGatewayTryAgain()}
+            </Button>
           )}
           {view.signIn && (
             <Button
@@ -689,6 +713,9 @@ export function AccountRow({
                 <div key={detail} className="fm-subs-model-check-detail">
                   {detail}
                 </div>
+              ))}
+              {modelCheck.lists?.map(({ label, names }) => (
+                <NamesFold key={label} label={label} names={names} />
               ))}
             </>
           )}

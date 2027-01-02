@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { ResourceObservation } from "@shared/resources";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { freeSpentMemory } from "../../../tests/helpers/spentMemory";
 import { CLAIM_HOLD_MS } from "./loadClaims";
 import { LoadLine } from "./loadLine";
 import { type ProcessReading, processesFromPs } from "./processResources";
@@ -120,7 +121,10 @@ async function waitingLine(count: number) {
     }
   };
   const settle = async (ms = 0) => {
+    // The disk takes real time, which the faked clock does not pass.
+    await line.written();
     await vi.advanceTimersByTimeAsync(ms);
+    await line.written();
     await vi.advanceTimersByTimeAsync(0);
   };
   /** Time passing with the sampler's reading every two seconds, as the app takes it. */
@@ -211,6 +215,7 @@ it("tells a start or an exit at once and every other wait in turn, in every sequ
       wrong.push({ sequence, late, gap, longest });
     for (const step of undo.splice(0).reverse()) step();
     await f.settle();
+    await freeSpentMemory();
   }
   expect(wrong).toEqual([]);
   // Each of the 4 places holds each event in 125 sequences, and 5 runs outlast 4 events, so every

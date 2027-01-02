@@ -5,12 +5,14 @@
  * Each case drives a real CrewSupervisor through the crew harness
  * (tests/helpers/crewHarness.ts) and reads what it answers, the cards and the record.
  */
+
 import type { Card } from "@shared/cards";
 import {
   SAVED_SIGN_IN_FAILED_LABEL,
   SIGN_IN_MYSELF_LABEL,
   savedSignInLabel,
   type TaskBrowserFact,
+  USE_OWN_CHROME_ACTION,
   USE_SAVED_SIGN_IN_ACTION,
 } from "@shared/taskBrowser";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +23,7 @@ import {
   setup,
   tick,
 } from "../../../tests/helpers/crewHarness";
+import { heldTools } from "../../../tests/helpers/fakeSession";
 import { startWords } from "../browser/pageStartSteps";
 import { BROWSER_SIGN_IN_STEP, EMIT_CARD_TOOL } from "../pi/cardTool";
 import { CREWMATE_BROWSER_LINE } from "../pi/piResources";
@@ -61,7 +64,7 @@ describe('the captain takes a task\'s browser over (docs/task-browser.md, "Takin
     body: "<p>Aurora needs your account to hold the fare, so I paused the browser on its sign-in page.</p><p>While you have control I cannot see the page, and your typing is not recorded.</p>",
     browser_handoff: HANDOFF,
     actions: [
-      { id: "leave", label: "Leave waiting" },
+      { id: "leave", label: "Leave waiting", follows: "Its author takes it from here." },
       {
         id: "sign-in",
         label: BROWSER_SIGN_IN_STEP,
@@ -120,6 +123,10 @@ describe('the captain takes a task\'s browser over (docs/task-browser.md, "Takin
         return answers.marks ?? false;
       }),
       grantSavedSignIn: vi.fn(
+        async (): Promise<{ ok: true } | { ok: false; text: string }> =>
+          answers.grant ? answers.grant() : { ok: true },
+      ),
+      grantOwnChrome: vi.fn(
         async (): Promise<{ ok: true } | { ok: false; text: string }> =>
           answers.grant ? answers.grant() : { ok: true },
       ),
@@ -196,8 +203,11 @@ describe('the captain takes a task\'s browser over (docs/task-browser.md, "Takin
     h.supervisor.cardActions.act(again.id, "leave");
     await tick();
     expect(h.tasks.get(h.taskId)).toMatchObject({ status: "active", closedReason: null });
-    expect(h.crewmate.steer).toHaveBeenCalledTimes(1);
-    expect(h.crewmate.steer.mock.calls[0]?.[0]).toContain('chose "Leave waiting"');
+    // Its turns are over, so the choice is its next turn's words, told once.
+    expect(h.crewmate.promptCalls.filter((said) => said.includes('chose "Leave waiting"'))).toEqual(
+      [h.crewmate.promptCalls.at(-1)],
+    );
+    expect(h.crewmate.steer).not.toHaveBeenCalled();
   });
 
   // INF-4585's plan: a sign-in request opens its site in the kept profile, so the host
@@ -555,7 +565,14 @@ describe('the captain takes a task\'s browser over (docs/task-browser.md, "Takin
     await expect(
       h.emitCard.run({
         ...REQUEST,
-        actions: [{ id: "leave", label: "Leave waiting", default: true }],
+        actions: [
+          {
+            id: "leave",
+            label: "Leave waiting",
+            follows: "Its author takes it from here.",
+            default: true,
+          },
+        ],
       }),
     ).rejects.toThrow(/exactly one action whose effect is/);
     expect(h.saved()).toBeUndefined();
@@ -677,7 +694,10 @@ describe('the captain takes a task\'s browser over (docs/task-browser.md, "Takin
     // and the host's offer goes beside them.
     await h.emitCard.run({
       ...REQUEST,
-      actions: [{ id: "skip", label: "Book another airline" }, ...REQUEST.actions],
+      actions: [
+        { id: "skip", label: "Book another airline", follows: "Its author takes it from here." },
+        ...REQUEST.actions,
+      ],
     });
     expect(h.saved()?.actions.map((action) => action.id)).toEqual([
       "skip",
@@ -737,6 +757,78 @@ describe('the captain takes a task\'s browser over (docs/task-browser.md, "Takin
     });
     expect(h.crewmate.steer).not.toHaveBeenCalled();
   });
+
+  // The captain's own Chrome (docs/task-browser.md, "The person's own Chrome"): a site that asks first.
+  it("offers a site in the captain's own Chrome as the request card's default, which only their click uses", async () => {
+    const h = await crewmateWithBrowser({
+      grant: async () => ({ ok: false, text: "Your Chrome did not open the page." }),
+    });
+    h.shown.fact = {
+      ...OPEN,
+      chrome: { state: "asks", offer: { site: "aurora.example", act: "use" } },
+    } as TaskBrowserFact;
+    await h.emitCard.run({ ...REQUEST, browser_sign_in: true });
+    const card = h.saved();
+    expect(
+      card?.actions.map(({ id, label, default: chosen }) => [id, label, chosen === true]),
+    ).toEqual([
+      ["leave", "Leave waiting", false],
+      ["sign-in", SIGN_IN_MYSELF_LABEL, false],
+      [USE_OWN_CHROME_ACTION, "Use aurora.example in my Chrome", true],
+    ]);
+    await h.endTurn();
+    expect(() =>
+      h.supervisor.cardActions.act(card?.id ?? "", USE_OWN_CHROME_ACTION, "frame"),
+    ).toThrow("available only from the card controls");
+    h.supervisor.cardActions.act(card?.id ?? "", USE_OWN_CHROME_ACTION);
+    expect(h.browsers.grantOwnChrome).toHaveBeenCalledWith(
+      h.taskId,
+      { session: "run-1", generation: 2 },
+      { site: "aurora.example", act: "use" },
+    );
+    expect(h.browsers.grantSavedSignIn).not.toHaveBeenCalled();
+    expect(h.browsers.takeControl).not.toHaveBeenCalled();
+    await tick();
+    expect(JSON.stringify(h.events)).toContain("Your Chrome did not open the page.");
+  });
+
+  it("keeps no claim of the captain's Chrome a crewmate's own button makes", async () => {
+    const h = await crewmateWithBrowser();
+    await h.emitCard.run({
+      ...REQUEST,
+      actions: REQUEST.actions.map((action) =>
+        "effect" in action
+          ? { ...action, effect: { ...action.effect, savedSite: "a.example", ownChrome: "use" } }
+          : action,
+      ),
+    } as typeof REQUEST);
+    expect(h.saved()?.actions.flatMap(({ effect }) => effect ?? [])).toEqual([
+      { kind: "open", target: "browser" },
+    ]);
+  });
+
+  it.each([
+    ["Chrome is closed", "closed", "open", false],
+    ["its site asks first", "asks", "use", true],
+    ["the captain stopped the task there", "stopped", "use", true],
+  ] as const)(
+    "keeps a request that is no sign-in leading with its own choice where %s",
+    async (_why, state, act, offered) => {
+      const h = await crewmateWithBrowser();
+      h.shown.fact = {
+        ...OPEN,
+        chrome: { state, offer: { site: "aurora.example", act } },
+      } as TaskBrowserFact;
+      await h.emitCard.run(REQUEST);
+      expect(
+        h.saved()?.actions.map(({ id, label, default: chosen }) => [id, label, chosen === true]),
+      ).toEqual([
+        ["leave", "Leave waiting", false],
+        ...(offered ? [[USE_OWN_CHROME_ACTION, "Use aurora.example in my Chrome", false]] : []),
+        ["sign-in", BROWSER_SIGN_IN_STEP, true],
+      ]);
+    },
+  );
 
   it("wakes the crewmate once when the captain lets it use a saved sign-in, in words of their own", async () => {
     const h = await crewmateWithBrowser();
@@ -951,9 +1043,9 @@ describe("a task's own browser (docs/task-browser.md)", () => {
       path: ["/app/axi-bin"],
     });
     expect(h.sessionSpecs.at(-1)?.instructions.base).toContain(CREWMATE_BROWSER_LINE);
-    expect(h.sessionSpecs.at(-1)?.tools.filter((tool) => tool.name.startsWith("browser_"))).toEqual(
-      [],
-    );
+    expect(
+      heldTools(h.sessionSpecs.at(-1)).filter((tool) => tool.name.startsWith("browser_")),
+    ).toEqual([]);
 
     const bare = setup(fakeCrewmate());
     await bare.supervisor.intake.commission({
@@ -965,7 +1057,7 @@ describe("a task's own browser (docs/task-browser.md)", () => {
     expect(bare.sessionSpecs.at(-1)?.shell).toBeUndefined();
     expect(bare.sessionSpecs.at(-1)?.instructions.base).not.toContain(CREWMATE_BROWSER_LINE);
     const emitCardOf = (harness: typeof h) =>
-      harness.sessionSpecs.at(-1)?.tools.find((tool) => tool.name === "emit_card");
+      heldTools(harness.sessionSpecs.at(-1)).find((tool) => tool.name === "emit_card");
     expect(emitCardOf(h)?.parameters.properties).toHaveProperty("browser_button");
     expect(emitCardOf(bare)?.parameters.properties).not.toHaveProperty("browser_button");
   });
@@ -1018,8 +1110,13 @@ describe("a task's own browser (docs/task-browser.md)", () => {
         '<p>The sign-up page said "Thanks, Sam" after Send.</p>' +
         "<p>Its browser is still open on this computer, so you can try the page yourself.</p>",
       actions: [
-        { id: "not-yet", label: "Not yet" },
-        { id: "looks-right", label: "Looks right", default: true },
+        { id: "not-yet", label: "Not yet", follows: "Its author takes it from here." },
+        {
+          id: "looks-right",
+          label: "Looks right",
+          follows: "Its author takes it from here.",
+          default: true,
+        },
       ],
     };
 

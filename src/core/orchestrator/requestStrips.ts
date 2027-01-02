@@ -1,6 +1,9 @@
+import { allowWhySaid } from "@shared/allowMenu";
+import { FACT_GAP } from "@shared/factGap";
 import type { ChangeRequestKind } from "@shared/forgeKinds";
 import { formatList } from "@shared/i18n/format";
 import * as m from "@shared/i18n/messages.generated";
+import { said, saidMark } from "@shared/i18n/said";
 import { type MergeReview, skippedRuleWords } from "@shared/mergeReview";
 import type { FeedbackAskFacts, ForgeWriteAsk, IntegrationAsk, WriteAsk } from "@shared/writeAsk";
 import { gitlabReleaseFileCalls } from "../forge";
@@ -30,13 +33,19 @@ const RELEASE_FILE_CALLS: Record<
   bitbucket: undefined,
 };
 
-/** What the captain's yes on the marked action is kept as, drawn by the host after the lint. */
-export function allowsStrip(label: string, covers: string): string {
+/**
+ * What a click on the marked action would allow, drawn by the host after the
+ * lint; `onlyIf` is the markup naming the answers it waits on. It is saved
+ * with the card and shown whatever happens next, so it never says a yes is
+ * kept: an agent reads where the card stands instead (`ConsentCards.body`).
+ */
+export function allowsStrip(label: string, covers: string, onlyIf = ""): string {
   return [
     '<section class="inf-call" data-inf-call="allows">',
-    `<div class="inf-call-k">${escapeCardText(label)} is kept as your yes to</div>`,
+    saidMark(said("cardAllowsStripHeading", { label }), "div", 'class="inf-call-k"'),
     `<div class="inf-call-line" data-inf-call-line>${escapeCardText(covers.trim())}</div>`,
-    '<p class="inf-muted">It holds for the rest of this task, its review, a retry on a stronger model and any task that takes over its work. Tell the first mate to take it back.</p>',
+    onlyIf,
+    saidMark(said("cardAllowsStripNote"), "p", 'class="inf-muted"'),
     "</section>",
   ].join("");
 }
@@ -47,7 +56,11 @@ export function allowsStrip(label: string, covers: string): string {
  * as the gate stopped it, from the task's own record, never the crewmate's
  * words for it.
  */
-export function gateStrip(label: string, call: { tool: string; input: string }): string {
+export function gateStrip(
+  label: string,
+  call: { tool: string; input: string },
+  onlyIf = "",
+): string {
   let input = call.input;
   try {
     input = JSON.stringify(JSON.parse(input), null, 2);
@@ -59,6 +72,7 @@ export function gateStrip(label: string, call: { tool: string; input: string }):
     `<div class="inf-call-k">${escapeCardText(m.cardGateStripHeading({ label }))}</div>`,
     `<div class="inf-call-line" data-inf-call-line>${escapeCardText(call.tool)}</div>`,
     `<pre data-inf-call-body>${escapeCardText(input)}</pre>`,
+    onlyIf,
     `<p class="inf-muted">${escapeCardText(m.cardGateStripNote())}</p>`,
     "</section>",
   ].join("");
@@ -75,7 +89,7 @@ export function skipRulesStrip(review: MergeReview, place: string): string {
   const rows = [
     ...skips.rules.map(
       (rule) =>
-        `<li data-inf-skip="rule">${escapeCardText(skippedRuleWords(rule))} <span class="inf-muted">· ${escapeCardText(m.cardSkipStripRuleSet({ name: rule.ruleset }))}</span></li>`,
+        `<li data-inf-skip="rule">${escapeCardText(skippedRuleWords(rule))}${FACT_GAP}<span class="inf-muted">${escapeCardText(m.cardSkipStripRuleSet({ name: rule.ruleset }))}</span></li>`,
     ),
     ...skips.failedChecks.map(
       (name) =>
@@ -137,6 +151,9 @@ export function writeAskStrip(ask: WriteAsk): string {
   return [
     '<div class="inf-call" data-inf-call="write">',
     `<div class="inf-call-k">Your click sends this to ${escapeCardText(ask.place)}, once</div>`,
+    ask.onlyAnswers
+      ? saidMark(allowWhySaid({ reason: "only-answers" }), "p", "data-inf-ask-asks")
+      : "",
     callLine,
     body !== undefined ? `<pre data-inf-call-body>${escapeCardText(body)}</pre>` : file,
     `<p class="inf-muted">Nothing is sent before your click.${through ? ` ${through}` : ""}</p>`,

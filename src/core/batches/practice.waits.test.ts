@@ -1,4 +1,9 @@
-import { type BatchChange, type BatchRecord, EMPTY_BATCH_RECORD } from "@shared/batches";
+import {
+  type BatchChange,
+  type BatchRebuild,
+  type BatchRecord,
+  EMPTY_BATCH_RECORD,
+} from "@shared/batches";
 import type { RepoView } from "@shared/repos";
 import { describe, expect, it, vi } from "vitest";
 import { AT, change, host, PARSER, run, write } from "../../../tests/helpers/combineHost";
@@ -6,6 +11,7 @@ import { practiceAt, report, SHARED } from "../../../tests/helpers/practiceAt";
 import { type CombineInput, combine } from "./combine";
 import { combined } from "./line";
 import { BatchPractice } from "./practice";
+import { BATCH_WORDS } from "./words";
 
 // This file chains real git and is not about the utility-QoS clamp, so what
 // the product spawns runs at this run's own priority (tests/helpers/unclampedQos.ts).
@@ -57,9 +63,9 @@ describe("which changes one practice of the waiting line holds back", () => {
       const slow = edit(
         "task-slow",
         { "src/parser.ts": "export const parse = Date.parse;\n", [built]: "slow\n" },
-        500,
+        600,
       );
-      const first = report(at, "task-first", "'date', 'total', 'tax'", 600);
+      const first = report(at, "task-first", "'date', 'total', 'tax'", 500);
       const plain = edit("task-plain", { "src/title.ts": "export const title = 1;\n" }, 700);
       const practiced = await version([plain], "practiced", batch.head);
       const files = { [SHARED]: "export const rows = ['fee'];\n", [built]: "rebuilt\n" };
@@ -72,7 +78,7 @@ describe("which changes one practice of the waiting line holds back", () => {
       };
       const home = practiceAt(at, {
         ...open,
-        line: [slow, first, plain, rebuilt],
+        line: [first, slow, plain, rebuilt],
         ...(regenerating ? { regenerated: AT } : {}),
       });
       await home.run();
@@ -272,5 +278,293 @@ describe("which changes one practice of the waiting line holds back", () => {
     await Promise.all(probes);
     expect(probes).toHaveLength(1);
     expect(read()).toBe("wait");
+  });
+});
+
+// Intent: the captain's ask on the panel's "7 not checked yet", "why we don't check and try to get
+// them fit into the batch?", as INF-19268's approved plan answers it in "Fit before checks": "A
+// change you approve while its own checks still run is tried at once, and so is a rebuilt version.
+// It joins the tip only once its checks pass."
+describe("a change whose kept mark names a version the default branch already holds", () => {
+  // Intent: INF-24764's reproduction of a line that never settled: a batch merged, one waiting
+  // change's mark still named that batch's version while its branch stood on a later practice
+  // version, told to its neighbour, and it joined the waiting batch and left it again without end.
+  async function merged() {
+    const at = host();
+    const page = (name: string, approvedAt: number, from?: string) =>
+      change(at, {
+        taskId: `task-${name}`,
+        title: `feat(${name}): a ${name} page`,
+        files: { [`src/${name}.ts`]: `export const ${name} = "${name}";\n` },
+        approvedAt,
+        ...(from ? { from } : {}),
+      });
+    const version = async (made: BatchChange, onto?: string) => {
+      const into = { repoDir: at.home, defaultBranch: "main", at: AT };
+      const { head } = await combine({ ...into, changes: [made], ...(onto ? { onto } : {}) });
+      run(at.home, "push", "--quiet", "origin", `${head}:refs/heads/holds-${made.taskId}`);
+      return head;
+    };
+    const names = (...all: BatchChange[]) => all.map(({ taskId, head }) => ({ taskId, head }));
+    const title = page("title", 100);
+    const batch = await version(title);
+    const legend = page("legend", 200);
+    const practiced = await version(legend, batch);
+    const rebuilt: BatchChange = {
+      ...page("rebuilt", 2_000, practiced),
+      onBatch: { head: batch, members: names(title) },
+    };
+    run(at.work, "checkout", "--quiet", "-B", "main", "origin/main");
+    run(at.work, "merge", "--quiet", "--no-ff", "-m", "merge 1 approved change", batch);
+    run(at.work, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+    // Its branch moved past the approved version, so it stays out until something ahead leaves.
+    const moved = page("moved", 1_000);
+    write(at.work, "src/moved.ts", "export const moved = 2;\n");
+    run(at.work, "commit", "--quiet", "-am", "wip: again");
+    run(at.work, "push", "--quiet", "--force", "origin", `HEAD:refs/heads/${moved.branch}`);
+    const start: Partial<BatchRecord> = {
+      line: [legend, moved, rebuilt, page("last", 3_000)],
+      rebuilds: [
+        {
+          taskId: "task-neighbour",
+          head: "a".repeat(40),
+          on: practiced,
+          branch: "refs/infinitary/practice/0a0a0a0a",
+          members: names(title, legend),
+          at: AT,
+          practice: true,
+        },
+      ],
+      receipts: [{ taskId: title.taskId, head: title.head, number: 41, at: AT }],
+    };
+    return { at, start };
+  }
+  const tries = (reads: CombineInput[]) =>
+    reads.map(({ changes }) => changes.map(({ taskId }) => taskId).join("+"));
+  /** Ends a practice that would go on for good. */
+  const most = (reads: CombineInput[]) => {
+    if (reads.length >= 12) throw new Error(`still trying: ${tries(reads).join(", ")}`);
+  };
+
+  it("is tried once, stays on the waiting batch, and every change behind it is tried", async () => {
+    const { at, start } = await merged();
+    const reads: CombineInput[] = [];
+    const home = practiceAt(at, start, reads, undefined, undefined, undefined, () => most(reads));
+    await home.run();
+    expect(tries(reads)).toEqual(["task-legend", "task-moved", "task-rebuilt", "task-last"]);
+    expect(home.snapshot()?.entries.map(({ taskId, state }) => [taskId, state])).toEqual([
+      ["task-legend", "fits"],
+      ["task-moved", "moved"],
+      ["task-rebuilt", "fits"],
+      ["task-last", "fits"],
+    ]);
+  });
+
+  it("goes in the batch that comes due meanwhile, as soon as the line was tried", async () => {
+    const { at, start } = await merged();
+    const reads: CombineInput[] = [];
+    let asked = false;
+    const pass = async () => {
+      asked = true;
+      return (await home.form(true))?.members.map(({ taskId }) => taskId);
+    };
+    let early: string[] | undefined;
+    const home = practiceAt(at, start, reads, undefined, undefined, undefined, async () => {
+      most(reads);
+      // Due once the first change is on the waiting batch: with none there, the pass tries all.
+      if (!asked && reads.length === 2) early = await pass();
+    });
+    await home.run();
+    expect(asked).toBe(true);
+    expect(early).toBeUndefined();
+    expect(await pass()).toEqual(["task-legend", "task-rebuilt", "task-last"]);
+  });
+});
+
+describe("a change approved while its own checks still run", () => {
+  const early = (
+    at: ReturnType<typeof host>,
+    line: BatchChange[],
+    running: Set<string>,
+    approved?: (taskId: string, head: string) => boolean,
+  ) =>
+    practiceAt(
+      at,
+      { line },
+      [],
+      undefined,
+      approved,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (_taskId, head) => running.has(head),
+    );
+
+  it("is told of a clash while they run, on a version that carries only what waits in line", async () => {
+    const at = host();
+    const first = report(at, "task-first", "'date', 'total', 'tax'", 100);
+    const fits = change(at, {
+      taskId: "task-fits",
+      title: "fix: task-fits",
+      files: { "src/fits.ts": "export const fits = 1;\n" },
+      approvedAt: 200,
+    });
+    const clashes = report(at, "task-clashes", "'fee'", 300);
+    const home = early(at, [first], new Set([fits.head, clashes.head]));
+    await home.run();
+    await home.tryEarly(fits);
+    await home.tryEarly(clashes);
+
+    expect(home.told).toHaveLength(1);
+    expect(home.told[0]).toMatchObject({
+      taskId: "task-clashes",
+      early: true,
+      carries: [first.title],
+      told: { members: [{ taskId: "task-first", head: first.head }] },
+    });
+    const on = home.told[0]?.told.on ?? "";
+    expect(run(at.bare, "show", `${on}:${SHARED}`)).toContain("tax");
+    expect(() => run(at.bare, "show", `${on}:src/fits.ts`)).toThrow();
+    expect(home.record().line.map(({ taskId }) => taskId)).toEqual(["task-first"]);
+    expect((await home.form())?.members.map(({ taskId }) => taskId)).toEqual(["task-first"]);
+  });
+
+  it("goes on the waiting batch once they pass, and a told one is not told again there", async () => {
+    const at = host();
+    const first = report(at, "task-first", "'date', 'total', 'tax'", 100);
+    const fits = change(at, {
+      taskId: "task-fits",
+      title: "fix: task-fits",
+      files: { "src/fits.ts": "export const fits = 1;\n" },
+      approvedAt: 200,
+    });
+    const clashes = report(at, "task-clashes", "'fee'", 300);
+    const running = new Set([fits.head, clashes.head]);
+    const home = early(at, [first], running);
+    await home.tryEarly(fits);
+    await home.tryEarly(clashes);
+    running.clear();
+    await home.joins(fits);
+    await home.joins(clashes);
+
+    expect(home.told.map(({ taskId }) => taskId)).toEqual(["task-clashes"]);
+    expect((await home.form())?.members.map(({ taskId }) => taskId)).toEqual([
+      "task-first",
+      "task-fits",
+    ]);
+  });
+
+  // A clash with the open batch alone is told by another owner than any other
+  // (`BatchRebuilds.tellRebuild`), and its words say the checks still run as well.
+  it("is told of a clash with the open batch alone as one whose checks still run", async () => {
+    const at = host();
+    const carriedBy = report(at, "task-first", "'date', 'total', 'tax'", 100);
+    const batch = await combine({
+      repoDir: at.home,
+      defaultBranch: "main",
+      changes: [carriedBy],
+      at: AT,
+    });
+    run(at.home, "push", "--quiet", "origin", `${batch.head}:refs/heads/infinitary-batch/31`);
+    const open = combined(EMPTY_BATCH_RECORD, batch, { branch: "infinitary-batch/31", at: AT });
+    const clashes = report(at, "task-clashes", "'fee'", 300);
+    const home = early(at, [], new Set([clashes.head]));
+    home.set(open);
+    await home.tryEarly(clashes);
+
+    expect(home.told).toMatchObject([
+      { taskId: "task-clashes", early: true, told: { on: batch.head, branch: open.open?.branch } },
+    ]);
+    expect(home.notes).toEqual([
+      {
+        taskId: "task-clashes",
+        text: BATCH_WORDS.rebuildEarly(home.told[0]?.reason ?? "", batch.head),
+      },
+    ]);
+  });
+
+  describe("and rebuilt on the version it was told", () => {
+    const FEES = "src/fees.ts";
+    /** A change told while its checks ran, back at a version built on the one it was told. */
+    async function comesBack() {
+      const at = host();
+      const first = report(at, "task-first", "'date', 'total', 'tax'", 100);
+      const clashes = report(at, "task-clashes", "'fee'", 300);
+      const running = new Set([clashes.head]);
+      const ended = new Set<string>();
+      const home = early(at, [first], running, (taskId) => !ended.has(taskId));
+      await home.tryEarly(clashes);
+      const on = home.told[0]?.told as BatchRebuild;
+      run(at.work, "fetch", "--quiet", "origin", on.branch);
+      const rebuilt = change(at, {
+        taskId: "task-clashes",
+        title: clashes.title,
+        files: {
+          [SHARED]: "export const rows = ['date', 'total', 'tax', 'fee'];\n",
+          [FEES]: "export const fees = 'rebuilt';\n",
+        },
+        approvedAt: 300,
+        from: on.on,
+      });
+      running.clear();
+      running.add(rebuilt.head);
+      return { at, home, first, rebuilt, ended };
+    }
+
+    it("is kept out of a batch while it fits, and told once more when a later change clashes with it", async () => {
+      const { at, home, rebuilt } = await comesBack();
+      await home.tryEarly(rebuilt);
+      expect(home.told).toHaveLength(1);
+      expect(home.record().line.map(({ taskId }) => taskId)).toEqual(["task-first"]);
+
+      const late = change(at, {
+        taskId: "task-late",
+        title: "feat(fees): task-late",
+        files: { [FEES]: "export const fees = 'late';\n" },
+        approvedAt: 400,
+      });
+      await home.joins(late);
+      await home.run();
+      expect(home.told).toHaveLength(2);
+      expect(home.told[1]).toMatchObject({
+        taskId: "task-clashes",
+        early: true,
+        told: {
+          head: rebuilt.head,
+          members: [{ taskId: "task-first" }, { taskId: "task-late", head: late.head }],
+        },
+      });
+      expect((await home.form())?.members.map(({ taskId }) => taskId)).toEqual([
+        "task-first",
+        "task-late",
+      ]);
+    });
+
+    it("is told nothing over the work of a change it was rebuilt on whose approval ended", async () => {
+      const { home, rebuilt, ended } = await comesBack();
+      ended.add("task-first");
+      await home.tryEarly(rebuilt);
+      expect(home.told).toHaveLength(1);
+      ended.clear();
+      await home.run();
+      expect(home.told).toHaveLength(1);
+    });
+  });
+
+  it.each(["its checks failed", "its approval ended"])("is told nothing once %s", async (ended) => {
+    const at = host();
+    const first = report(at, "task-first", "'date', 'total', 'tax'", 100);
+    const clashes = report(at, "task-clashes", "'fee'", 300);
+    const failed = ended === "its checks failed";
+    const home = early(
+      at,
+      [first],
+      new Set(failed ? [] : [clashes.head]),
+      (taskId) => failed || taskId !== "task-clashes",
+    );
+    await home.tryEarly(clashes);
+    expect(home.told).toEqual([]);
+    expect(home.record().rebuilds ?? []).toEqual([]);
   });
 });

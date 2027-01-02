@@ -8,119 +8,38 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { type AppTools, checkPull, checkReport } from "../scripts/registry/check.ts";
+import { checkPull, checkReport } from "../scripts/registry/check.ts";
 import { markGone } from "../scripts/registry/gone.mjs";
 import { type Content, claudeAsk, review } from "../scripts/registry/review.mjs";
-import { reserve, settlePull, settleReport } from "../scripts/registry/settle.mjs";
+import { reserve, settlePull } from "../scripts/registry/settle.mjs";
 import { appeal, sweep } from "../scripts/registry/upkeep.mjs";
-import { checkListing } from "../src/core/plugins/listingCheck";
-import { type Listing, listingIndexSchema, listingSchema } from "../src/shared/listings";
-import { FakeRegistry } from "./helpers/registryGitHub";
+import type { FakeRegistry } from "./helpers/registryGitHub";
+import {
+  answering,
+  COMMIT,
+  DAY,
+  file,
+  index,
+  LICENCE,
+  listing,
+  MATCH,
+  mona,
+  octocat,
+  PANEL_PREVIEWS,
+  panelFolder,
+  registry,
+  run,
+  SAFE,
+  tools,
+} from "./helpers/registryRun";
 import { loadYamlFile } from "./helpers/releaseWorkflows";
 import { scratchDir } from "./helpers/scratchDirs";
 
 // Each case compiles a sample panel with the app's own compiler.
 vi.setConfig({ testTimeout: 30_000 });
-
-const DAY = "2026-12-24";
-const octocat = { id: 583231, login: "octocat" };
-const mona = { id: 2, login: "mona" };
-const COMMIT = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d";
-const LICENCE = "MIT License\n";
-const SAFE = { verdict: "safe", reason: "Draws a clock." };
-const MATCH = { verdict: "match", reason: "It is that clock." };
-
-/** The sample panel as its author would push it, with a licence and their name. */
-function panelFolder(change: Record<string, string | Buffer> = {}) {
-  const dir = join(scratchDir("registry-panel"), "tokyo-clock");
-  cpSync(join(process.cwd(), "tests/fixtures/personal-skills/tokyo-clock"), dir, {
-    recursive: true,
-  });
-  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
-  writeFileSync(
-    join(dir, "manifest.json"),
-    JSON.stringify({ ...manifest, name: "octocat", version: "1.0.0" }),
-  );
-  writeFileSync(join(dir, "LICENSE"), LICENCE);
-  for (const [name, content] of Object.entries(change)) writeFileSync(join(dir, name), content);
-  return dir;
-}
-
-const tools = (dir: string): AppTools => ({
-  checkListing: () => checkListing({ folder: dir }, join(process.cwd(), "resources/runbooks")),
-  fetchFiles: async () =>
-    readdirSync(dir, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => join(entry.parentPath, entry.name))
-      .map((path) => ({ path: relative(dir, path), bytes: readFileSync(path) })),
-  parseListing: (value) => {
-    const read = listingSchema.safeParse(value);
-    return read.success ? { listing: read.data } : { why: read.error.message };
-  },
-});
-
-const listing = (change: Partial<Listing> = {}): Listing => ({
-  id: "tokyo-clock",
-  kind: "panel",
-  name: "Tokyo clock",
-  description: "The time in Tokyo.",
-  author: "octocat",
-  repository: "https://github.com/octocat/tokyo-clock",
-  repositoryId: 1296269,
-  license: "MIT",
-  versions: [{ version: "1.0.0", commit: COMMIT, listedOn: DAY }],
-  ...change,
-});
-const file = (value: Listing) => ({
-  [`listings/${value.id}.json`]: `${JSON.stringify(value, null, 2)}\n`,
-});
-
-function registry() {
-  const hub = new FakeRegistry();
-  hub.repositories.set("octocat/tokyo-clock", {
-    id: 1296269,
-    private: false,
-    owner: { id: octocat.id },
-  });
-  return hub;
-}
-
-const answering =
-  (harm: object, match: object = MATCH) =>
-  async (reading: string) => ({ answer: reading === "harm" ? harm : match });
-
-/** The workflow's four jobs, in its order. */
-async function run(
-  hub: FakeRegistry,
-  number: number,
-  {
-    dir = panelFolder(),
-    ask = answering(SAFE) as Parameters<typeof review>[1],
-    kind = "pull",
-  } = {},
-) {
-  const gh = hub.client();
-  const checked = await (kind === "pull" ? checkPull : checkReport)({
-    gh,
-    number,
-    tools: tools(dir),
-  });
-  if (checked.action === "done") return "done";
-  let verdict = null;
-  if (checked.action === "review") {
-    const go = await reserve({ gh, kind, number, checked, day: DAY });
-    if (go === "review") verdict = await review(checked.input, ask);
-  }
-  const listed = "input" in checked ? checked.input.listing : undefined;
-  const settle = kind === "pull" ? settlePull : settleReport;
-  return settle({ gh, number, checked: { ...checked, listing: listed }, review: verdict });
-}
-
-const index = (hub: FakeRegistry) =>
-  listingIndexSchema.parse(JSON.parse(hub.files()["index.json"] as string)).listings;
 
 const second = { version: "1.1.0", commit: "a".repeat(40), listedOn: DAY };
 
@@ -131,7 +50,11 @@ describe("a sample listing", () => {
     expect(await run(hub, 1)).toBe("merged");
     expect(pull.merged).toBe(true);
     expect(hub.message()).toBe("List tokyo-clock 1.0.0 (#1)");
-    expect(Object.keys(hub.files()).sort()).toEqual(["index.json", "listings/tokyo-clock.json"]);
+    expect(Object.keys(hub.files()).sort()).toEqual([
+      "details.json",
+      "index.json",
+      "listings/tokyo-clock.json",
+    ]);
     expect(index(hub)).toEqual([listing()]);
     expect(hub.labels(1)).toEqual(["registry listing"]);
     expect(Object.keys(hub.files("main"))).toEqual(["README.md"]);
@@ -159,10 +82,48 @@ describe("a sample listing", () => {
       throw new Error("a take-back is not reviewed");
     };
     expect(
-      await run(hub, 3, { dir: panelFolder({ "server.ts": "export default {};\n" }), ask }),
+      await run(hub, 3, { dir: panelFolder({ "server.ts": "export default {};\n" }, []), ask }),
     ).toBe("merged");
     expect(index(hub)[0]?.withdrawn).toEqual({ reason: "author" });
     expect(hub.message()).toBe("Take back tokyo-clock (#3)");
+  });
+
+  // The approved discovery plan's picture-required part (INF-19745) applies to first and later versions.
+  describe.each(["first", "next"] as const)("a panel's %s version", (version) => {
+    it.each([
+      { label: "neither picture", previews: [], outcome: "refused" },
+      { label: "only the dark picture", previews: [PANEL_PREVIEWS[0]], outcome: "refused" },
+      { label: "only the light picture", previews: [PANEL_PREVIEWS[1]], outcome: "refused" },
+      { label: "both pictures", previews: PANEL_PREVIEWS, outcome: "merged" },
+    ])("is $outcome with $label", async ({ previews, outcome }) => {
+      const before = version === "next" ? listing() : undefined;
+      const hub = registry(before);
+      const value = before ? listing({ versions: [...before.versions, second] }) : listing();
+      const manifest = {
+        title: "Tokyo",
+        size: "content",
+        name: "octocat",
+        version: value.versions.at(-1)?.version,
+      };
+      const dir = panelFolder({ "manifest.json": JSON.stringify(manifest) }, previews);
+      hub.open(1, octocat, file(value));
+      expect(await run(hub, 1, { dir })).toBe(outcome);
+      if (outcome === "refused") {
+        expect(hub.comment(1)).toContain("Update Infinitary and share again.");
+        expect(index(hub)).toEqual(before ? [before] : []);
+      } else {
+        expect(index(hub)).toEqual([value]);
+      }
+    });
+  });
+
+  it("takes back a panel listed before pictures were required", async () => {
+    const before = listing();
+    const hub = registry(before);
+    const withdrawn = { ...before, withdrawn: { reason: "author" } } as const;
+    hub.open(1, octocat, file(withdrawn));
+    expect(await run(hub, 1, { dir: panelFolder({}, []) })).toBe("merged");
+    expect(index(hub)).toEqual([withdrawn]);
   });
 
   it("waits for the agreement check, then merges with no second review", async () => {
@@ -348,10 +309,15 @@ describe("each refusal case", () => {
       return { answer: reading === "harm" ? SAFE : MATCH };
     };
     expect(await run(hub, 1, { dir: panelFolder({ "face.png": picture }), ask })).toBe("merged");
-    expect(looked).toEqual([
-      `harm ${picture.toString("base64")}`,
-      `match ${picture.toString("base64")}`,
-    ]);
+    const images = [
+      picture,
+      ...PANEL_PREVIEWS.map((name) => readFileSync(join("tests/fixtures/panel-pictures", name))),
+    ];
+    expect(looked.sort()).toEqual(
+      ["harm", "match"]
+        .flatMap((reading) => images.map((image) => `${reading} ${image.toString("base64")}`))
+        .sort(),
+    );
   });
 
   it("a script in a runbook", async () => {
@@ -513,7 +479,10 @@ describe("the review job's own step", () => {
       ].join("\n"),
       { mode: 0o755 },
     );
-    execFileSync("bash", ["-e", "-c", step], {
+    // GitHub runs a step as `bash --noprofile --norc -eo pipefail`. Without --norc, a bash
+    // built to read its system bashrc when stdin is a socket (Nix's does, and Node's pipes
+    // are sockets) lets that file replace PATH, and the step no longer finds node.
+    execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step], {
       env: { PATH: process.env.PATH, RUNNER_TEMP: temp, CLAUDE_CODE_OAUTH_TOKEN: "stand-in" },
     });
     expect(JSON.parse(readFileSync(join(inTemp(upload), "review.json"), "utf8"))).toEqual({

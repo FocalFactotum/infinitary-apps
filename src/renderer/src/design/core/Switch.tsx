@@ -1,4 +1,5 @@
 import { useRestLabelWith } from "./restLabel";
+import { WorkingMark } from "./WorkingMark";
 
 export type SwitchProps = {
   checked?: boolean;
@@ -18,6 +19,12 @@ export type SwitchProps = {
    * pointer does (docs/keyboard.md, "Facts shown on rest"; `Button`'s `off`).
    */
   off?: boolean;
+  /**
+   * Its press is with the first mate's computer, which alone can say what
+   * comes of it: Working... stands before the switch, which keeps its place
+   * and its focus and takes no press until the answer.
+   */
+  pending?: boolean;
   /** Why it is off: shown on rest and the keyboard's focus, and its description. */
   note?: string;
 };
@@ -31,6 +38,7 @@ export function Switch({
   disabled,
   tabIndex,
   off = false,
+  pending = false,
   note,
 }: SwitchProps) {
   const restLabel = useRestLabelWith<HTMLButtonElement>(note, { fact: true }, {});
@@ -49,10 +57,11 @@ export function Switch({
         alignItems: "center",
         gap: 10,
         marginInlineStart: labelPosition === "before" ? "auto" : undefined,
-        cursor: disabled || off ? "default" : "pointer",
+        cursor: disabled || off || pending ? "default" : "pointer",
         opacity: disabled || off ? 0.4 : 1,
       }}
     >
+      {pending && <WorkingMark />}
       {labelPosition === "before" && labelNode}
       <button
         {...restLabel}
@@ -60,17 +69,18 @@ export function Switch({
         role="switch"
         aria-checked={checked ?? false}
         aria-label={ariaLabel ?? label}
-        aria-disabled={off || undefined}
+        aria-disabled={off || pending || undefined}
+        aria-busy={pending || undefined}
         aria-description={note}
         disabled={disabled}
         tabIndex={tabIndex}
-        onClick={() => !disabled && !off && onChange?.(!checked)}
+        onClick={() => !disabled && !off && !pending && onChange?.(!checked)}
         style={{
           width: 36,
           height: 20,
           borderRadius: "var(--radius-pill)",
           background: checked ? "var(--accent)" : "var(--bg-3)",
-          border: `1px solid ${checked ? "transparent" : "var(--line-1)"}`,
+          border: `1px solid ${checked ? "transparent" : "var(--field-line, var(--line-1))"}`,
           position: "relative",
           transition: "background var(--dur-med) var(--ease-out)",
           flexShrink: 0,

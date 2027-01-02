@@ -3,33 +3,55 @@ package com.getinfinitary.app
 import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ApplicationProvider
+import com.getinfinitary.app.pictures.allowCard
+import com.getinfinitary.app.pictures.allowMenu
+import com.getinfinitary.app.pictures.enrolledSecrets
+import com.getinfinitary.kit.PhoneBuildMenu
+import com.getinfinitary.kit.PhoneBuildPicks
 import com.getinfinitary.kit.PhoneCard
 import com.getinfinitary.kit.PhoneContract
 import com.getinfinitary.kit.PhoneJson
+import com.getinfinitary.kit.PhoneReviewModels
+import com.getinfinitary.kit.PhoneReviewPick
+import com.getinfinitary.kit.PhoneSecrets
 import com.getinfinitary.kit.PhoneWords
 import com.getinfinitary.kit.get
 import com.getinfinitary.kit.text
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -144,12 +166,12 @@ class CardChoicesTest {
 
         reading = reading(day = "tuesday", boat = null)
         compose.waitForIdle()
-        countShowsWhole("1 to answer · 1 changed")
+        countShowsWhole("1 to answer, 1 changed")
         compose.onRoot().captureRoboImage(File(pictures, "card-answers-one-left.png").path)
 
         reading = reading(day = "tuesday", boat = "pilot")
         compose.waitForIdle()
-        countShowsWhole("2 of 2 picked · 2 changed")
+        countShowsWhole("2 of 2 picked, 2 changed")
         compose.onRoot().captureRoboImage(File(pictures, "card-answers-answered.png").path)
     }
 
@@ -201,7 +223,7 @@ class CardChoicesTest {
             PhoneLook(dark = false) { CardChoices(survey, settings, enabled = true, onChoose = {}, onNoteDone = {}, onStep = { _, _ -> }) }
         }
 
-        compose.onNodeWithText("2 of 2 picked · 1 changed").assertExists()
+        compose.onNodeWithText("2 of 2 picked, 1 changed").assertExists()
         for (tag in listOf("card-answers", "card-question-previous", "card-question-next")) {
             compose.onAllNodesWithTag(tag).assertCountEquals(0)
         }
@@ -243,6 +265,293 @@ class CardChoicesTest {
 
         assertEquals(listOf("critique"), chosen.map { it["id"].text })
         assertTrue("The tapped action reads as the Critique", PhoneCard.asksSecondRead(chosen.single()))
+    }
+
+    /**
+     * What the phone test home's computer lists for a review button (`inf:cards:review-models`): the planner's model tagged,
+     * one whose allowance is spent, and a level that takes none now.
+     */
+    private val models = PhoneJson.parse("""{"ok":true,"levels":[
+        {"level":"premium","models":[]},
+        {"level":"high","auto":{"key":"anthropic-claude/claude-opus-5-6","name":"Opus 5.6"},"models":[
+          {"key":"anthropic-claude/claude-opus-5-6","name":"Opus 5.6","provider":"Claude"},
+          {"key":"openai-codex/gpt-6.2-sol","name":"GPT-6.2 Sol","provider":"Codex","tag":"planned"},
+          {"key":"xai/grok-5","name":"Grok 5","provider":"xAI","miss":"spent"}]},
+        {"level":"medium","auto":{"key":"anthropic-claude/claude-sonnet-5-6","name":"Sonnet 5.6"},"models":[
+          {"key":"anthropic-claude/claude-sonnet-5-6","name":"Sonnet 5.6","provider":"Claude"}]}]}""")
+
+    /** The plan's foot over a card's kept pick, as the card page draws it on a computer that reads picks. */
+    private fun planFoot(dark: () -> Boolean = { false }, chosen: (JsonElement) -> Unit = {}): () -> PhoneReviewPick? {
+        var kept by mutableStateOf<PhoneReviewPick?>(null)
+        val review = ReviewModelChoices(
+            pick = { PhoneReviewModels.pick(kept?.stored, it, homeTakes = true) }, read = { models }, choose = { kept = it },
+        )
+        compose.setContent {
+            PhoneLook(dark = dark()) {
+                Box(Modifier.fillMaxSize().background(LocalPalette.current.raised), contentAlignment = Alignment.BottomCenter) {
+                    CardChoices(plan, null, enabled = true, onChoose = chosen, onNoteDone = {}, review = review)
+                }
+            }
+        }
+        return { kept }
+    }
+
+    /**
+     * The ask, "i want these critique, advise and review carefully button to all have a dropdown that can allow the user to
+     * specify what model to use", and "when i manually selected a model, can we display the selected one more visibly
+     * directly in the button": the chevron opens the menu, a level's page picks a model, which the button then names and
+     * which presses nothing, and Auto takes it back.
+     */
+    @Test fun aModelPickedFromTheChevronShowsInTheButtonAndAutoClearsIt() {
+        val pressed = mutableListOf<JsonElement>()
+        var dark by mutableStateOf(false)
+        val kept = planFoot({ dark }) { pressed += it }
+        compose.onAllNodesWithTag("review-model-approve").assertCountEquals(0)
+        captureScreenRoboImage(File(pictures, "review-model-rest.png").path)
+
+        compose.onNodeWithTag("review-model-critique").performClick()
+        compose.onNodeWithTag("review-model-auto").assertIsSelected()
+        captureScreenRoboImage(File(pictures, "review-model-menu.png").path)
+        compose.onNodeWithTag("review-model-level-high").performClick()
+        compose.onNodeWithTag("review-model-model:high:xai/grok-5").assertIsNotEnabled()
+        captureScreenRoboImage(File(pictures, "review-model-level.png").path)
+        compose.onNodeWithTag("review-model-model:high:openai-codex/gpt-6.2-sol").performClick()
+
+        compose.onAllNodesWithTag("review-model-menu").assertCountEquals(0)
+        compose.onNodeWithTag("card-action-critique").assertTextEquals("Critique with GPT-6.2 Sol")
+        assertEquals(PhoneReviewPick("critique", "openai-codex/gpt-6.2-sol", "high", "GPT-6.2 Sol"), kept())
+        captureScreenRoboImage(File(pictures, "review-model-picked.png").path)
+
+        compose.onNodeWithTag("review-model-critique").performClick()
+        compose.onNodeWithTag("review-model-auto").assertIsNotSelected()
+        compose.onNodeWithTag("review-model-level-high").assertIsDisplayed()
+        captureScreenRoboImage(File(pictures, "review-model-menu-picked.png").path)
+        dark = true
+        compose.waitForIdle()
+        captureScreenRoboImage(File(pictures, "review-model-menu-picked-dark.png").path)
+        compose.onNodeWithTag("review-model-auto").performClick()
+        compose.onNodeWithTag("card-action-critique").assertTextEquals("Critique")
+        assertEquals(null, kept())
+        assertEquals("A pick starts nothing", emptyList<JsonElement>(), pressed)
+    }
+
+    /** The plan: "Critique, Advise and Review carefully get a ▾ and a long-press that open a native menu". */
+    @Test fun aLongPressOpensTheMenuAndATapStillPresses() {
+        val pressed = mutableListOf<JsonElement>()
+        planFoot(dark = { true }) { pressed += it }
+
+        compose.onNodeWithTag("card-action-critique").performTouchInput { longClick() }
+        compose.onNodeWithTag("review-model-level-medium").performClick()
+        compose.onNodeWithTag("review-model-auto:medium").performClick()
+        assertEquals("A long press never presses", emptyList<JsonElement>(), pressed)
+        compose.onNodeWithTag("card-action-critique").assertTextEquals("Critique at Normal")
+        captureScreenRoboImage(File(pictures, "review-model-picked-dark.png").path)
+
+        compose.onNodeWithTag("card-action-critique").performClick()
+        assertEquals(listOf("critique"), pressed.map { it["id"].text })
+    }
+
+    /** The plan card of a plan that declares parts, whose approval the computer marks (`builds`). */
+    private val partsPlan = PhoneCard.read(PhoneJson.obj(
+        "id" to JsonPrimitive("card-phone-parts-plan"), "title" to JsonPrimitive("Plan: read the meter on its first paint"),
+        "author" to JsonPrimitive("crewmate"), "body" to JsonPrimitive("<p>The plan reads the meter once on the first paint.</p>"),
+        "actions" to PhoneJson.parse("""[{"id":"save","label":"Save and defer"},{"id":"abandon","label":"Abandon","declines":true},
+            {"id":"critique","label":"Critique","critique":true},{"id":"approve","label":"Approve and build","default":true,"builds":true,
+              "follows":"Files both parts. The second waits for the first to merge."}]"""),
+    ))
+
+    /** What a computer with a second one beside it answers for that approval (`inf:cards:build-menu`), one model's allowance spent. */
+    private val settings = PhoneJson.parse("""{"ok":true,"merging":true,
+        "computers":[{"id":"this-mac","name":"Studio"},{"id":"mini","name":"Mac mini"}],
+        "models":[{"key":"anthropic-claude/claude-opus-5-6","name":"Opus 5.6","level":"high"},
+          {"key":"xai/grok-5","name":"Grok 5","level":"high","miss":"spent"},
+          {"key":"anthropic-claude/claude-sonnet-5-6","name":"Sonnet 5.6","level":"medium"}]}""")
+
+    /** The parts plan's foot over a card's kept picks, as the card page draws it on a computer that reads them. */
+    private fun partsPlanFoot(dark: () -> Boolean = { false }, chosen: (JsonElement) -> Unit): () -> PhoneBuildPicks? {
+        var kept by mutableStateOf<PhoneBuildPicks?>(null)
+        val build = BuildSettingsChoices(
+            picks = { PhoneBuildMenu.picks(kept?.stored, it, homeTakes = true) }, read = { settings },
+            choose = { id, change -> kept = PhoneBuildPicks.changed(kept, id, change) },
+        )
+        compose.setContent {
+            PhoneLook(dark = dark()) {
+                Box(Modifier.fillMaxSize().background(LocalPalette.current.raised), contentAlignment = Alignment.BottomCenter) {
+                    Column { CardChoices(partsPlan, null, enabled = true, onChoose = chosen, onNoteDone = {}, build = build) }
+                }
+            }
+        }
+        return { kept }
+    }
+
+    private fun pickBuildSetting(row: String, choice: String) {
+        compose.onNodeWithTag("build-menu-approve").performClick()
+        compose.onNodeWithTag("build-menu-row-$row").performClick()
+        compose.onNodeWithTag("build-menu-$choice").performClick()
+    }
+
+    /**
+     * The ask, "i would consider a dropdown menu on the approve and build button, like how we did on critique", and "don't
+     * bloat the UI": nothing picked draws no line; a pick presses nothing, leaves the button's words and shows in the line
+     * above the buttons and as its row's value; Cancel on the system's time picker keeps the picks, Set adds the time; and
+     * Usual settings clears them all.
+     */
+    @Test fun settingsPickedOnAnApprovalStandInOneLineUntilUsualSettings() {
+        val pressed = mutableListOf<JsonElement>()
+        var dark by mutableStateOf(false)
+        val kept = partsPlanFoot({ dark }) { pressed += it }
+        compose.onAllNodesWithTag("card-build-picks").assertCountEquals(0)
+        captureScreenRoboImage(File(pictures, "build-menu-rest.png").path)
+
+        compose.onNodeWithTag("build-menu-approve").performClick()
+        compose.onNodeWithTag("build-menu-usual").assertIsSelected()
+        captureScreenRoboImage(File(pictures, "build-menu-open.png").path)
+        compose.onNodeWithTag("build-menu-row-model").performClick()
+        compose.onNodeWithTag("build-menu-model:xai/grok-5").assertIsNotEnabled()
+        captureScreenRoboImage(File(pictures, "build-menu-models.png").path)
+        compose.onNodeWithTag("build-menu-model:anthropic-claude/claude-opus-5-6").performClick()
+        compose.onAllNodesWithTag("build-menu").assertCountEquals(0)
+        compose.onNodeWithTag("card-action-approve").assertTextEquals("Approve and build")
+        compose.onNodeWithTag("card-build-picks").assertTextEquals("Opus 5.6")
+
+        pickBuildSetting("start", "start:time")
+        compose.waitForIdle()
+        captureScreenRoboImage(File(pictures, "build-menu-time.png").path)
+        compose.onNodeWithTag("build-start-cancel").performClick()
+        compose.onNodeWithTag("card-build-picks").assertTextEquals("Opus 5.6")
+        pickBuildSetting("start", "start:time")
+        compose.onNodeWithTag("build-start-set").performClick()
+        assertEquals("03:00", kept()?.start?.time)
+        pickBuildSetting("computer", "computer:mini")
+        pickBuildSetting("priority", "priority:high")
+        pickBuildSetting("merging", "merging:own")
+        assertEquals(listOf("Mac mini", "Starts at 3:00 AM", "Opus 5.6", "High priority", "Merges on its own"), kept()?.words?.map { it.replace('\u202F', ' ') })
+        compose.waitForIdle()
+        captureScreenRoboImage(File(pictures, "build-menu-picked.png").path)
+        dark = true
+        compose.onNodeWithTag("build-menu-approve").performClick()
+        compose.onNodeWithTag("build-menu-usual").assertIsNotSelected()
+        captureScreenRoboImage(File(pictures, "build-menu-picked-dark.png").path)
+
+        compose.onNodeWithTag("build-menu-usual").performClick()
+        assertEquals(null, kept())
+        compose.onAllNodesWithTag("card-build-picks").assertCountEquals(0)
+        assertEquals("A pick starts nothing", emptyList<JsonElement>(), pressed)
+    }
+
+    /**
+     * The captain, on the plan that gave each choice its line: "we can have a tooltip per button that has what the "a line
+     * per button" has". TalkBack reads the approval's line after its label, and the arrow, which presses nothing, tells its picks.
+     */
+    @Test fun anApprovalWithAMenuSaysWhatFollowsItsPress() {
+        partsPlanFoot {}
+        compose.onNodeWithTag("card-action-approve")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Files both parts. The second waits for the first to merge."))
+        compose.onNodeWithTag("build-menu-approve").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Usual settings"))
+    }
+
+    /** "like how we did on critique": holding the approval's words opens its menu and never presses, and a tap still does. */
+    @Test fun aLongPressOnAnApprovalOpensItsSettingsAndATapStillPresses() {
+        val pressed = mutableListOf<JsonElement>()
+        partsPlanFoot { pressed += it }
+
+        compose.onNodeWithTag("card-action-approve").performTouchInput { longClick() }
+        compose.onNodeWithTag("build-menu-row-priority").performClick()
+        compose.onNodeWithTag("build-menu-priority:low").performClick()
+        compose.onNodeWithTag("card-build-picks").assertTextEquals("Low priority")
+        assertEquals("A long press never presses", emptyList<JsonElement>(), pressed)
+
+        compose.onNodeWithTag("card-action-approve").performClick()
+        assertEquals(listOf("approve"), pressed.map { it["id"].text })
+    }
+
+    /** A card's foot as its page draws it, over the yes last picked; answers what was picked and pressed. */
+    private class AllowFoot(dark: Boolean) { var dark by mutableStateOf(dark); var picked by mutableStateOf<String?>(null); val pressed = mutableListOf<String?>() }
+    private fun allowFoot(name: String, dark: Boolean = false, listed: Boolean = true): AllowFoot {
+        val foot = AllowFoot(dark)
+        val sent = allowCard(name)
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val secrets = remember { enrolledSecrets(scope, listed) }
+            val use = secrets.named(sent.id)
+            val allow = AllowChoices(requireNotNull(allowMenu(sent, foot.picked, secrets))) { foot.picked = it }
+            PhoneLook(dark = foot.dark) {
+                Box(Modifier.fillMaxSize().background(LocalPalette.current.raised), contentAlignment = Alignment.BottomCenter) {
+                    if (PhoneSecrets.asksUse(sent)) ApprovalFoot(allow.menu.card, use, secrets, "Studio", enabled = true, onChoose = { foot.pressed += it["id"].text }, allow = allow)
+                    else Column { CardChoices(allow.menu.card, null, enabled = true, onChoose = { foot.pressed += it["id"].text }, onNoteDone = {}, allow = allow) }
+                }
+            }
+        }
+        return foot
+    }
+
+    /**
+     * The ask, "we should give the "allow" button a dropdown to select "which kind of yes"", on phones: "The button's words,
+     * the reach line ... follow the pick". A pick presses nothing; the button then names it and its press gives it.
+     */
+    @Test fun aYesPickedFromTheMenuNamesTheButtonAndIsWhatItsPressGives() {
+        val foot = allowFoot("integration")
+        compose.onNodeWithTag("card-action-once").assertTextEquals("Allow only this time")
+        compose.onAllNodesWithTag("card-action-task").assertCountEquals(0)
+        captureScreenRoboImage(File(pictures, "allow-rest.png").path)
+
+        compose.onNodeWithTag("allow-menu").performClick()
+        compose.onNodeWithTag("allow-once").assertIsSelected()
+        captureScreenRoboImage(File(pictures, "allow-menu.png").path)
+        foot.dark = true
+        compose.waitForIdle()
+        captureScreenRoboImage(File(pictures, "allow-menu-dark.png").path)
+        foot.dark = false
+        compose.onNodeWithTag("allow-task").performClick()
+
+        compose.onAllNodesWithTag("allow-menu-rows").assertCountEquals(0)
+        assertEquals("A pick presses nothing", emptyList<String?>(), foot.pressed)
+        compose.onNodeWithTag("card-action-task").assertTextEquals("Allow for this task")
+        compose.onNodeWithTag("allow-reach")
+            .assertTextEquals("Covers any add or change in octo/harbour-charts, until the task closes. Deleting anything in it still asks.")
+        captureScreenRoboImage(File(pictures, "allow-picked.png").path)
+        compose.onNodeWithTag("card-action-task").performClick()
+        assertEquals(listOf<String?>("task"), foot.pressed)
+    }
+
+    /** "whose chevron or long press opens the phone's native menu", and picking the card's own start keeps no pick. */
+    @Test fun aLongPressOpensTheAllowMenuAndTheStartKeepsNoPick() {
+        val foot = allowFoot("cost", dark = true)
+        compose.onNodeWithTag("card-action-allow-more").performTouchInput { longClick() }
+        compose.onNodeWithTag("allow-no-limit").performClick()
+        assertEquals("no-limit", foot.picked)
+        compose.onNodeWithTag("card-action-no-limit").assertTextEquals("Allow with no limit").performTouchInput { longClick() }
+        compose.onNodeWithTag("allow-more").assertIsDisplayed()
+        captureScreenRoboImage(File(pictures, "allow-cost-menu-dark.png").path)
+        compose.onNodeWithTag("allow-more").performClick()
+        assertEquals(null, foot.picked)
+        assertEquals("A long press never presses", emptyList<String?>(), foot.pressed)
+    }
+
+    /**
+     * "A yes this phone cannot sign stays listed, dim, saying to choose it on a computer; on a Secrets card a phone signs at
+     * most a yes for one task, as today."
+     */
+    @Test fun aSecretsYesThePhoneCannotSignIsListedDim() {
+        val foot = allowFoot("secrets")
+        compose.onNodeWithTag("allow-menu").performClick()
+        compose.onNodeWithTag("allow-short").assertIsNotEnabled().assertTextEquals("For 10 minutes", "Choose this on a computer")
+        compose.onNodeWithTag("allow-always").assertIsNotEnabled()
+        captureScreenRoboImage(File(pictures, "allow-secrets-menu.png").path)
+        compose.onNodeWithTag("allow-once").performClick()
+        compose.onNodeWithTag("approval-allow").assertTextEquals("Allow only this time").performClick()
+        assertEquals(listOf<String?>("allow-once:pass-allow-once"), foot.pressed)
+    }
+
+    /** Until the computer's list names the use, the Allow button and its menu take no press, and Not now answers at once. */
+    @Test fun theAllowMenuWaitsForTheListAndNotNowDoesNot() {
+        val foot = allowFoot("secrets", listed = false)
+        compose.onNodeWithTag("approval-reading").assertTextEquals("Still reading this request from Studio…")
+        compose.onNodeWithTag("allow-menu").assertIsNotEnabled()
+        compose.onNodeWithTag("card-action-allow-task:pass-allow-task").assertTextEquals("Allow for this task").assertIsNotEnabled()
+        captureScreenRoboImage(File(pictures, "allow-secrets-reading.png").path)
+        compose.onNodeWithTag("approval-deny").performClick()
+        assertEquals(listOf<String?>("deny:pass-deny"), foot.pressed)
     }
 
     /**

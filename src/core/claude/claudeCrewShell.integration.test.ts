@@ -1,9 +1,11 @@
-import { spawn } from "node:child_process";
-import { accessSync, constants, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import { accessSync, constants, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
-import { withTaskShell } from "../hostEnv";
+import { hostEnv, withTaskShell } from "../hostEnv";
+import { windowsBash } from "../pi/windowsBash";
 import { carriedAccess } from "./claudeAccess";
 import { withCrewShell } from "./claudeCrewShell";
 
@@ -25,9 +27,9 @@ import { withCrewShell } from "./claudeCrewShell";
  * shell whose start-up file sets the system's folders. The command still
  * runs on the search path the session handed its client.
  *
- * INF-19705: the environment that session hands its client may also hold the
- * person's token command, which is for the client; a crewmate's command runs
- * without it.
+ * INF-19705 and outside issue #2408: the environment that session hands its
+ * client may also hold the person's token command or an address's own key,
+ * which are for the client; a crewmate's command runs without them.
  */
 
 const BIN_DIR = resolve(__dirname, "../../../resources/axi-bin");
@@ -88,7 +90,7 @@ function runAsTheClient(
   startUp: Record<string, string>,
   dir: string,
   command: string,
-): Promise<{ stdout: string; clientPath: string }> {
+): Promise<{ stdout: string; stderr: string; clientPath: string }> {
   const shell = { env: {}, path: [BIN_DIR] };
   const env = withCrewShell(
     withTaskShell(
@@ -119,14 +121,19 @@ function runAsTheClient(
     const child = spawn(clientShell, ["-c", `${quoted(prefix)} ${quoted(line)}`], {
       cwd: dir,
       env,
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
+    let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+      process.stderr.write(chunk);
+    });
     child.on("error", fail);
-    child.on("exit", () => done({ stdout, clientPath: env.PATH ?? "" }));
+    child.on("close", () => done({ stdout, stderr, clientPath: env.PATH ?? "" }));
   });
 }
 
@@ -150,17 +157,177 @@ describe("a Claude crewmate's command whose shell snapshot the client cut short"
   }
 });
 
-describe("a Claude crewmate's command on a computer with a token command", () => {
+describe("a Claude crewmate's command on a computer with a token command or a gateway's own key", () => {
   for (const one of SHELLS) {
-    it.skipIf(!one.path)(`runs in ${one.name} without the token command`, async () => {
+    it.skipIf(!one.path)(`runs in ${one.name} without either`, async () => {
       const dir = scratchDir(`infinitary-crew-shell-token-${one.name}-`);
       const { env } = carriedAccess({
         apiKeyHelper: "gateway-token --profile work",
-        env: { ANTHROPIC_BASE_URL: "https://llm-gateway.example.com" },
+        env: {
+          ANTHROPIC_BASE_URL: "https://llm-gateway.example.com",
+          ANTHROPIC_AUTH_TOKEN: "made-up-fixed-key",
+          ANTHROPIC_API_KEY: "made-up-fixed-key",
+        },
       });
       const { stdout } = await runAsTheClient(one.path ?? "", { ...env, KEPT: "kept" }, dir, "env");
       expect(stdout).toContain("KEPT=kept");
       expect(stdout).not.toContain("gateway-token");
+      expect(stdout).not.toContain("made-up-fixed-key");
     });
   }
+});
+
+/**
+ * Outside issue #2918: zsh stopped a crewmate's whole command when a file
+ * name pattern in it matched nothing, so many searches never ran. Such a
+ * pattern now reaches the command as typed, as in bash. bash itself is handed
+ * nothing of zsh's: it would only complain on its error output and go on.
+ */
+describe("a Claude crewmate's command with a file name pattern that matches nothing", () => {
+  const SEARCH = "grep -r --include=*.txt needle logs";
+  const ends = `; printf 'status %s\\n' "$?"`;
+
+  function folder(name: string) {
+    const dir = scratchDir(`infinitary-crew-shell-pattern-${name}-`);
+    mkdirSync(join(dir, "logs"));
+    writeFileSync(join(dir, "logs", "a.txt"), "needle\n");
+    for (const file of ["one.log", "two.log", "keep.md"]) writeFileSync(join(dir, file), "");
+    return dir;
+  }
+
+  for (const { name, path } of SHELLS) {
+    it.skipIf(!path)(`runs in ${name} with the pattern as typed`, async () => {
+      const dir = folder(name);
+      const run = async (command: string) => {
+        const { stdout, stderr } = await runAsTheClient(path ?? "", {}, dir, command + ends);
+        expect(stderr).toBe("");
+        return stdout;
+      };
+      expect(await run(SEARCH)).toBe("logs/a.txt:needle\nstatus 0\n");
+      expect(await run(`for f in *.none; do echo "[$f]"; done`)).toBe("[*.none]\nstatus 0\n");
+      expect(await run("rm -f *.log *.tmp")).toBe("status 0\n");
+      expect(readdirSync(dir).filter((file) => /\.(log|md)$/.test(file))).toEqual(["keep.md"]);
+    });
+  }
+
+  it.skipIf(!shellNamed("zsh"))("keeps a person's own zsh settings", async () => {
+    const dir = folder("own");
+    const startUp = (lines: string) => {
+      writeFileSync(join(dir, ".zshenv"), lines);
+      return { ZDOTDIR: dir };
+    };
+    const run = async (lines: string, command: string) =>
+      (await runAsTheClient(shellNamed("zsh") ?? "", startUp(lines), dir, command)).stdout;
+    expect(await run("setopt null_glob\n", "echo before *.none after")).toBe("before after\n");
+    expect(await run("setopt csh_null_glob\n", "echo *.log *.none")).toBe("one.log two.log\n");
+    expect(await run("setopt() { echo mine; }\n", "echo *.none")).toBe("*.none\n");
+  });
+});
+
+/**
+ * INF-19911, part empty-input of INF-19803's approved plan: a command that
+ * holds a heredoc and a program reading its input, often a bare
+ * `cat > /dev/null`, never ended, since the client leaves the shell's input
+ * open and never writes to it (39 of 52 such commands hung). A shell command
+ * now gets an empty input, while the client's command hooks and stdio tool
+ * servers, which it starts through the same program with CLAUDE_PROJECT_DIR
+ * set, and the `.cmd` launchers' `--exec` still read theirs.
+ *
+ * Each case starts the real program the client's way with an open pipe as
+ * its input. They run on every system, and on Windows in Git Bash in the
+ * Windows check's tests job.
+ */
+const started: ChildProcess[] = [];
+
+afterEach(() => {
+  // Ends a program still reading its input, as a hung command would be.
+  for (const child of started.splice(0)) child.stdin?.destroy();
+});
+
+/** What the client adds to a hook's or a tool server's environment and to no shell command's. */
+const HOOK_OR_SERVER = { CLAUDE_PROJECT_DIR: "/the/project" };
+
+function withOpenInput(
+  arguments_: (prefix: string) => string[],
+  extra: Record<string, string> = {},
+) {
+  const dir = scratchDir("infinitary-crew-shell-input-");
+  // No task channel: the program would tell the app that runs these tests.
+  const outside = { INFINITARY_AXI_ADDRESS: "", INFINITARY_AXI_KEY: "" };
+  const env = withCrewShell(hostEnv({ HOME: dir, ...outside, ...extra }), { path: [BIN_DIR] });
+  const { CLAUDE_CODE_SHELL_PREFIX: prefix } = env;
+  const shell = process.platform === "win32" ? windowsBash() : env.CLAUDE_CODE_SHELL;
+  if (!shell || !prefix) throw new Error("the session gave its client no crew shell");
+  const child = spawn(shell, arguments_(prefix), {
+    cwd: dir,
+    env,
+    stdio: ["pipe", "pipe", "inherit"],
+    windowsHide: true,
+  });
+  started.push(child);
+  let stdout = "";
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString("utf8");
+  });
+  return { child, ended: once(child, "close").then(([code]) => ({ code, stdout })) };
+}
+
+const asOneArgument = (line: string) => (prefix: string) => [
+  "-c",
+  `${quoted(prefix)} ${quoted(line)}`,
+];
+
+/**
+ * Starts Git Bash and the programs these cases run once, without the crew
+ * shell. Their first start on a hosted Windows machine reads them from its
+ * system disk in about 330 small reads, one after another: 1.2 to 2.4 s on
+ * a quiet disk and up to 54 s beside other programs' writes, against 0.2 to
+ * 1.2 s once they were read (INF-20949). Each case's limit then times the
+ * crew shell, not the machine's disk.
+ */
+async function startGitBashOnce(): Promise<void> {
+  const bash = windowsBash();
+  if (!bash) throw new Error("this Windows has no Git Bash");
+  const programs = "sh -c 'cat < /dev/null'; bash -c 'cat < /dev/null'";
+  const env = hostEnv({ HOME: scratchDir("infinitary-crew-shell-first-start-") });
+  const child = spawn(bash, ["-c", programs], { env, stdio: "ignore", windowsHide: true });
+  const [code] = await once(child, "close");
+  if (code !== 0) throw new Error(`Git Bash's first start ended with ${code}`);
+}
+
+describe("the input of what a Claude crewmate's client starts through the crew shell", () => {
+  if (process.platform === "win32") beforeAll(startGitBashOnce, 120_000);
+
+  it("is empty for a shell command, whose heredoc still feeds its own program", async () => {
+    const command = "cat > /dev/null; cat <<'EOF'\nfrom the heredoc\nEOF\necho after it";
+    const { ended } = withOpenInput(asOneArgument(`eval ${quoted(command)}`));
+    expect(await ended).toEqual({ code: 0, stdout: "from the heredoc\nafter it\n" });
+  });
+
+  it("reaches a command hook", async () => {
+    const { child, ended } = withOpenInput(asOneArgument("cat"), HOOK_OR_SERVER);
+    child.stdin.end('{"hook_event_name":"PreToolUse"}');
+    expect(await ended).toEqual({ code: 0, stdout: '{"hook_event_name":"PreToolUse"}' });
+  });
+
+  it("reaches a stdio tool server, which answers while it stays open", async () => {
+    const server = 'while read -r line; do echo "answered $line"; done';
+    const { child, ended } = withOpenInput(asOneArgument(server), HOOK_OR_SERVER);
+    child.stdin.write("initialize\n");
+    const [answer] = await once(child.stdout, "data");
+    expect(String(answer)).toBe("answered initialize\n");
+    child.stdin.end("tools/list\n");
+    expect(await ended).toEqual({
+      code: 0,
+      stdout: "answered initialize\nanswered tools/list\n",
+    });
+  });
+
+  it("reaches a script run with --exec", async () => {
+    const script = join(scratchDir("infinitary-crew-shell-exec-input-"), "read.sh");
+    writeFileSync(script, "cat\n");
+    const { child, ended } = withOpenInput((prefix) => [prefix, "--exec", script]);
+    child.stdin.end("to the script");
+    expect(await ended).toEqual({ code: 0, stdout: "to the script" });
+  });
 });

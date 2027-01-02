@@ -1,6 +1,5 @@
 import type { FmEvent } from "@shared/events";
 import type { AntigravityHome } from "../antigravity/antigravityHome";
-import { appToolCommandsOn } from "../axi/appToolSwitch";
 import type { Batches } from "../batches/batches";
 import { afterDueTimers } from "../bootRecovery";
 import type { CoreServices } from "../coreServices";
@@ -19,6 +18,7 @@ import { appPanelGates } from "../personal/appPanelsServed";
 import type { HomePersonal } from "../personal/homePersonal";
 import type { PersonalExtensions } from "../personal/personalExtensions";
 import type { AccountVault } from "../pi/accountVault";
+import { onlyComputerKeyServed } from "../pi/modelRuntime";
 import type { PiAuthService } from "../pi/piAuth";
 import { parseAccountKey } from "../placed/placedAccounts";
 import type { WorkDevices } from "../placed/workDevices";
@@ -42,12 +42,13 @@ import type { SettingsStore } from "../storage/settingsStore";
 import type { UsageStore } from "../storage/usageStore";
 import type { KeptJobs } from "../tasks/keptJobs";
 import type { TaskService } from "../tasks/taskService";
+import type { InstalledUpdateChecker } from "../update/updateChecker";
 import type { ProjectChanges } from "../workspace/projectChanges";
 import type { ProjectSetups } from "../workspace/projectSetups";
 import type { RepoRegistry } from "../workspace/repoRegistry";
 import { runningComputerVersions } from "./computerFacts";
 import type { CrewSupervisor } from "./crewSupervisor";
-import { askToConfirmDirections } from "./directionsToConfirm";
+import type { DirectionCards } from "./directionCards";
 import { DirectionsUntilTask } from "./directionsUntilTask";
 import { FirstmateAgent, type FirstmateAgentOptions } from "./firstmateAgent";
 import { readFirstmateEffort } from "./firstmateEffort";
@@ -68,9 +69,11 @@ import type { Ticker } from "./ticker";
  */
 export function startHomeFirstmate({
   step,
+  onDisk,
   corrections,
   decisions,
   workDevices,
+  updates,
   computers,
   ownKeyAt,
   homeComputerName,
@@ -83,6 +86,7 @@ export function startHomeFirstmate({
   settings,
   onCaptainTurnAccepted,
   sayOnCall,
+  lowDiskTasks,
   forges,
   integrations,
   secrets,
@@ -97,6 +101,7 @@ export function startHomeFirstmate({
   setUseSavedResets,
   savedResetsSpent,
   broadcastEvent,
+  turnTold,
   sessionFactories,
   localSeat,
   routing,
@@ -125,10 +130,13 @@ export function startHomeFirstmate({
   projectSetups,
   projectChanges,
   settingPress,
+  directionCards,
 }: {
   corrections: Pick<ReturnType<typeof startCorrections>, "cases">;
   decisions: Pick<DecisionModels, "active" | "allowsUse">;
   workDevices: Pick<WorkDevices, "runningVersions">;
+  /** This computer's update checker, for its channel and the version offered on it. */
+  updates: Pick<InstalledUpdateChecker, "known">;
   /** Your devices' computers, for the versions each one runs. */
   computers: Pick<Computers, "list">;
   /** Whether Infinitary let its own key in at an address, which no task's SSH can use. */
@@ -146,7 +154,9 @@ export function startHomeFirstmate({
   onCaptainTurnAccepted: () => void;
   /** Late-bound: calls are built after the first mate (`Calls.say`). */
   sayOnCall: (askId: string, words: string) => boolean;
-  forges: Pick<HomeForges, "access">;
+  /** Late-bound: the home watches its computers' disks after the first mate exists. */
+  lowDiskTasks: NonNullable<FirstmateAgentOptions["lowDiskTasks"]>;
+  forges: Pick<HomeForges, "access" | "forgeFor">;
   integrations: IntegrationsService;
   secrets: Pick<SecretsSettings, "firstMateAsks">;
   sharing: Pick<SharingService, "record">;
@@ -165,11 +175,12 @@ export function startHomeFirstmate({
   /** Late-bound: the first mate's spent account, weighed for a saved reset (`AutoSavedResets.spentHere`). */
   savedResetsSpent: (accountId: string) => void;
   broadcastEvent: (event: FmEvent) => void;
+  turnTold: FirstmateAgentOptions["turnTold"];
   sessionFactories: SessionFactories;
   localSeat: FirstmateAgentOptions["localOrchestrator"];
   routing: Pick<HomeRouting, "availableModels" | "capabilityFor">;
   slots: Pick<ModelSlots, "listedOf" | "slotsOf" | "nameOf" | "view" | "routable">;
-  homeQuota: Pick<HomeQuota, "contextLine" | "contextState">;
+  homeQuota: Pick<HomeQuota, "contextLine" | "contextState" | "recheckCredits">;
   repos: RepoRegistry;
   supervisor: CrewSupervisor;
   tasks: TaskService;
@@ -195,13 +206,17 @@ export function startHomeFirstmate({
   projectSetups: Pick<ProjectSetups, "propose">;
   projectChanges: Pick<ProjectChanges, "request">;
   settingPress: Pick<SettingPressCards, "attachFirstmate" | "propose">;
+  directionCards: Pick<DirectionCards, "attachFirstmate" | "sync">;
   /** The freeze recorder's step runner (docs/freeze-recorder.md, "Work outside the pass"). */
   step: StepRunner;
+  onDisk: () => Promise<void>;
 }): FirstmateAgent {
   const firstmate = new FirstmateAgent({
     step,
+    onDisk,
     ownTurn: runOnOwnTurn,
     captainThinking: readFirstmateEffort(paths.userData),
+    hostDefaultBranch: (repo) => forges.forgeFor(repo).defaultBranch(),
     correctionCase: (request) => corrections.cases.handle(request),
     computerVersions: () =>
       runningComputerVersions({
@@ -209,6 +224,7 @@ export function startHomeFirstmate({
           name: homeComputerName(),
           ownName: sourceLocation.computer,
           version: host.app.version,
+          update: updates.known(),
         },
         devices: computers.list(),
         running: workDevices.runningVersions(),
@@ -219,8 +235,6 @@ export function startHomeFirstmate({
     ...(host.mediaProbe ? { mediaProbe: host.mediaProbe } : {}),
     ...(host.typefaceProbe ? { typefaceProbe: host.typefaceProbe } : {}),
     platform: host.app.platform,
-    appToolCommands: (backend) =>
-      appToolCommandsOn("firstmate", backend, { version: host.app.version, env: process.env }),
     ...(host.installedKeys ? { installedKeys: host.installedKeys } : {}),
     inbox,
     now: ticker.now,
@@ -230,6 +244,7 @@ export function startHomeFirstmate({
     settings,
     onCaptainTurnAccepted: () => onCaptainTurnAccepted(),
     sayOnCall: (askId, words) => sayOnCall(askId, words),
+    lowDiskTasks,
     forges: forges.access,
     integrations,
     secretAsks: secrets.firstMateAsks(),
@@ -245,7 +260,10 @@ export function startHomeFirstmate({
       ),
     modelRuntime: auth.modelRuntime,
     flagship,
-    recheckAllowance: () => antigravity.press().then(() => quota.refresh("demand")),
+    recheckAllowance: () => {
+      homeQuota.recheckCredits();
+      return antigravity.press().then(() => quota.refresh("demand"));
+    },
     // A run-out card's button names a computer's account by its key (`accountKey`).
     keepGoingOnCredits: (arg) => {
       const there = vault.get(arg) ? undefined : parseAccountKey(arg);
@@ -279,6 +297,7 @@ export function startHomeFirstmate({
     seats: sessionFactories,
     ...(localSeat ? { localOrchestrator: localSeat } : {}),
     availableModels: routing.availableModels,
+    onlyComputerKeyServed: (providerId) => onlyComputerKeyServed(auth.modelRuntime, providerId),
     listedModels: () => slots.listedOf(routing.availableModels()),
     slotsOf: (ref) => slots.slotsOf(ref),
     offeredModels: () => slots.view(),
@@ -296,6 +315,7 @@ export function startHomeFirstmate({
     scheduler,
     letRowsWait,
     broadcastEvent,
+    turnTold,
     selfSourceDir,
     selfSourceFacts: source,
     selfSourceFactsAsync: () => readSelfSourceAsync(sourceLocation),
@@ -338,7 +358,8 @@ export function startHomeFirstmate({
     firstmate.toolsChanged();
   });
   settingPress.attachFirstmate((facts) => firstmate.notifyOp({ facts }, "agent"));
-  askToConfirmDirections({ knowledge, inbox, notify: (wake) => firstmate.notifyOp(wake, "agent") });
+  directionCards.attachFirstmate((facts) => firstmate.notifyOp({ facts }, "agent"));
+  knowledge.onChange(() => directionCards.sync());
   const untilTask = new DirectionsUntilTask({
     directions: knowledge.directions,
     tasks,
@@ -346,8 +367,10 @@ export function startHomeFirstmate({
   });
   untilTask.watch(tasks);
   untilTask.settle();
+  directionCards.sync();
   const holdsBehind = new HoldsBehind({
     tasks,
+    savedPlans: () => supervisor.cards.putOffs.savedTasks(),
     notify: (wake) => firstmate.notifyOp(wake, "agent"),
   });
   holdsBehind.watch(tasks);

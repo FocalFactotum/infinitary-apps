@@ -89,7 +89,7 @@ export const decisionRecordSchema = z.object({
     })
     .nullable(),
   disposition: z.object({
-    outcome: z.enum(["clean", "failed", "unreported"]),
+    outcome: z.enum(["clean", "failed", "unreported", "interrupted"]),
     /** The failure, redacted at capture. */
     error: z.string().nullable(),
     /** What happened to the inbox rows the decision consumed. */
@@ -215,6 +215,12 @@ export const steerEventDataSchema = z.object({
   panel: z.string().optional(),
   /** The card whose declared action became this steer. */
   cardId: z.string().nullable(),
+  /**
+   * The captain's reply sat under a card that asks a permission of its own
+   * crewmate's (`asksPermission`); `besidesPermissions` says who else reads
+   * the words.
+   */
+  permission: z.literal(true).optional(),
   /** The durable inbox row carrying the message. */
   inboxId: z.number().nullable(),
   /**

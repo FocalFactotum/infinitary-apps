@@ -8,10 +8,10 @@ import * as m from "@shared/i18n/messages.generated";
 import { englishOf, said, wordedLine } from "@shared/i18n/said";
 import { signInPlace } from "@shared/signIns";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { fakeHost, quotaFixture } from "../../tests/helpers/bootedCore";
+import { fakeHost, quotaFixture, startCore } from "../../tests/helpers/bootedCore";
 import { scratchDir } from "../../tests/helpers/scratchDirs";
 import { ForgeSignInStore } from "./forge/signIns";
-import { type Core, startCore } from "./index";
+import type { Core } from "./index";
 import { automationWords } from "./orchestrator/scheduler";
 import { createAppTools } from "./pi/appTools";
 import { catalogRefreshesSettled } from "./pi/modelRuntime";
@@ -282,7 +282,7 @@ describe("the core, driven with no Electron in the process", () => {
           { repoId, control: "pause" },
         ]),
       ).toEqual({ ok: true });
-      const english = "Captain, in the Batches panel · paused new batches of batched-words";
+      const english = "Captain, in the Batches panel\u2003paused new batches of batched-words";
       const line = (await core.dispatch("inf:feed:recent", [])).find(
         (each) => each.text === english,
       );
@@ -458,10 +458,12 @@ describe("the core, driven with no Electron in the process", () => {
     ]);
     const recent = await core.dispatch("inf:feed:recent", []);
     expect(
-      recent.some((line) => line.text === `Captain · notifications ${initial ? "off" : "on"}`),
+      recent.some((line) => line.text === `Captain\u2003notifications ${initial ? "off" : "on"}`),
     ).toBe(true);
     expect(
-      recent.some((line) => line.text === `First mate · notifications ${initial ? "on" : "off"}`),
+      recent.some(
+        (line) => line.text === `First mate\u2003notifications ${initial ? "on" : "off"}`,
+      ),
     ).toBe(true);
     await change.run({
       action: "notifications",
@@ -597,11 +599,12 @@ describe("the core, driven with no Electron in the process", () => {
       ).text,
     ).toMatch(/extra/);
     const index = JSON.parse((await state.run({})).text) as { areas: { area: string }[] };
-    const lines = (await Promise.all(index.areas.map(({ area }) => state.run({ area })))).flatMap(
-      (read) => JSON.parse(read.text),
+    const listed = (await Promise.all(index.areas.map(({ area }) => state.run({ area })))).flatMap(
+      (read) => [...read.text.matchAll(/^- ([a-z-]+) \(/gm)].map(([, name]) => name),
     );
-    expect(lines.map((line: { action: string }) => line.action).sort()).toEqual(
-      [...ACTION_NAMES].sort(),
+    expect(listed.sort()).toEqual([...ACTION_NAMES].sort());
+    const lines = await Promise.all(
+      ACTION_NAMES.map(async (action) => JSON.parse((await state.run({ action })).text)),
     );
     expect(
       lines.every(
@@ -627,11 +630,9 @@ describe("the core, driven with no Electron in the process", () => {
     expect((await change.run({ ...scheduler, evidence: "A report asked." })).text).toContain(
       "stays with the captain",
     );
-    expect(
-      JSON.parse((await state.run({ area: "general" })).text).find(
-        (line: { action: string }) => line.action === scheduler.action,
-      ),
-    ).toMatchObject({ allowedNow: false });
+    expect(JSON.parse((await state.run({ action: scheduler.action })).text)).toMatchObject({
+      allowedNow: false,
+    });
     const rule = "A fix for a broken main merges on its own once all of its checks pass.";
     const kept = await change.run({
       action: "direction",
@@ -644,7 +645,8 @@ describe("the core, driven with no Electron in the process", () => {
     expect(
       (await core.dispatch("inf:feed:recent", [])).filter(
         (line) =>
-          line.text === `First mate · saved the standing direction "${rule}" (not heard from you)`,
+          line.text ===
+          `First mate\u2003Saved a standing direction as guidance, which approves nothing: “${rule}”`,
       ),
     ).toHaveLength(1);
     expect(await core.dispatch("inf:knowledge:direction", [{ id: "fix-merge" }])).toMatchObject({
@@ -655,7 +657,7 @@ describe("the core, driven with no Electron in the process", () => {
     });
     // INF-6987's approved plan, piece P: a change citing no words of the
     // captain's saves unheard, and the captain's own change in the window is
-    // heard from the window, whatever mark the request claims.
+    // heard from the window and theirs, whatever mark the request claims.
     const unheard = await core.dispatch("inf:knowledge:direction", [{ id: "fix-merge" }]);
     expect(unheard.state === "ready" && unheard.direction.heard).toBeUndefined();
     await core.dispatch("inf:knowledge:direction:set", [
@@ -668,21 +670,24 @@ describe("the core, driven with no Electron in the process", () => {
       },
     ]);
     expect(await core.dispatch("inf:knowledge:direction", [{ id: "window-rule" }])).toMatchObject({
-      direction: { heard: { from: "window" }, history: [{ heard: { from: "window" } }] },
+      direction: {
+        heard: { from: "window" },
+        confirmed: { from: "window" },
+        history: [{ heard: { from: "window" } }],
+      },
     });
     await core.dispatch("inf:knowledge:direction:set", [
       { op: "retire", id: "d:window-rule", expectedRevision: 1, reason: "Done with it." },
     ]);
-    const listed = JSON.parse((await state.run({ area: "general" })).text).find(
-      (line: { action: string }) => line.action === "direction",
-    );
-    expect(listed).toMatchObject({ tier: "judgment", firstmateAllowed: true, allowedNow: true });
-    expect(listed.current.directions).toContainEqual(
+    const direction = JSON.parse((await state.run({ action: "direction" })).text);
+    expect(direction).toMatchObject({ tier: "judgment", firstmateAllowed: true, allowedNow: true });
+    expect(direction.current.directions).toContainEqual(
       expect.objectContaining({ id: "d:fix-merge" }),
     );
-    // Real dispatcher trail wiring for revise: heard revise of an unheard
-    // direction notes now heard, and uncited revise of a heard direction notes
-    // no longer heard (INF-9679 f-activity-revise-wiring-untested).
+    // Real dispatcher trail wiring for revise (INF-9679
+    // f-activity-revise-wiring-untested): the captain's own change shows the old
+    // and new words, and the first mate's to a confirmed one waits for their
+    // click on the app's card, which lands the shown words (INF-23140).
     const ruleConfirmed = `${rule} Confirmed in Knowledge.`;
     await core.dispatch("inf:knowledge:direction:set", [
       {
@@ -697,7 +702,7 @@ describe("the core, driven with no Electron in the process", () => {
       (await core.dispatch("inf:feed:recent", [])).filter(
         (line) =>
           line.text ===
-          `Captain · revised the standing direction "${ruleConfirmed}" (now heard from you)`,
+          `Captain\u2003Changed a standing direction as you confirmed, from “${rule}” to “${ruleConfirmed}”`,
       ),
     ).toHaveLength(1);
     const ruleDropped = `${rule} Reworded without citing.`;
@@ -710,17 +715,34 @@ describe("the core, driven with no Electron in the process", () => {
       (await core.dispatch("inf:feed:recent", [])).filter(
         (line) =>
           line.text ===
-          `First mate · revised the standing direction "${ruleDropped}" (no longer heard from you)`,
+          `First mate\u2003Asked you to change a standing direction from “${ruleConfirmed}” to “${ruleDropped}”. The old words stay in force until you click`,
       ),
     ).toHaveLength(1);
+    const pressCard = async () => {
+      const card = core.services.supervisor.cards
+        .snapshot()
+        .find((each) => each.id === "app-direction-fix-merge");
+      const button = card?.actions.find((action) => action.default);
+      if (!card || !button) throw new Error("The direction's card has no button.");
+      core.services.supervisor.cardActions.act(card.id, button.id);
+    };
+    await pressCard();
+    await expect
+      .poll(() => core.dispatch("inf:knowledge:direction", [{ id: "fix-merge" }]))
+      .toMatchObject({ direction: { revision: 3, text: ruleDropped } });
     await change.run({
       action: "direction",
       value: { op: "retire", id: "d:fix-merge", expectedRevision: 3 },
       evidence: "The captain retired it.",
     });
-    const after = JSON.parse((await state.run({ area: "general" })).text).find(
-      (line: { action: string }) => line.action === "direction",
-    );
+    await pressCard();
+    await expect
+      .poll(async () => {
+        const read = await core.dispatch("inf:knowledge:direction", [{ id: "fix-merge" }]);
+        return read.state === "ready" && read.direction.retired;
+      })
+      .toBe(true);
+    const after = JSON.parse((await state.run({ action: "direction" })).text);
     expect(after.current.directions).not.toContainEqual(
       expect.objectContaining({ id: "d:fix-merge" }),
     );
@@ -1120,11 +1142,10 @@ describe("the core, driven with no Electron in the process", () => {
     expect(forgeStore.read("gitlab.example.com")).toBeUndefined();
     expect(
       (await core.dispatch("inf:feed:recent", [])).some(
-        (line) => line.text === "First mate · gitlab.example.com signed out",
+        (line) => line.text === "First mate\u2003gitlab.example.com signed out",
       ),
     ).toBe(true);
-    const lines = JSON.parse((await state.run({ area: "general" })).text);
-    expect(lines.find((l: { action: string }) => l.action === "purge")).toMatchObject({
+    expect(JSON.parse((await state.run({ action: "purge" })).text)).toMatchObject({
       captainAllowed: true,
       firstmateAllowed: false,
       allowedNow: false,
@@ -1185,6 +1206,14 @@ describe("the core, driven with no Electron in the process", () => {
       forges: {
         signIns: [
           { host: "github.com", name: "GitHub", login: "octo", state: "ok" as const, since: 1 },
+          {
+            host: "github.com",
+            key: "github.com+96e8e841738464d4",
+            name: "GitHub",
+            login: "octo-work",
+            state: "ok" as const,
+            since: 2,
+          },
         ],
         hosts: [{ host: "github.com", name: "GitHub" }],
       },
@@ -1206,8 +1235,9 @@ describe("the core, driven with no Electron in the process", () => {
       said = { ...said, accounts: [] };
       return { ok: true };
     });
-    const signOutForge = vi.spyOn(computer, "signOutForge").mockImplementation(async () => {
-      said = { ...said, forges: { ...said.forges, signIns: [] } };
+    const signOutForge = vi.spyOn(computer, "signOutForge").mockImplementation(async (_id, key) => {
+      const signIns = said.forges.signIns.filter((each) => (each.key ?? each.host) !== key);
+      said = { ...said, forges: { ...said.forges, signIns } };
       return { ok: true };
     });
     const readAllowance = vi.spyOn(computer, "readAllowance").mockResolvedValue();
@@ -1220,15 +1250,24 @@ describe("the core, driven with no Electron in the process", () => {
         accountId: account.id,
         enabled: false,
       });
-      expect(await feed()).toContain("First mate · account Studio on Mac mini paused");
+      expect(await feed()).toContain("First mate\u2003account Studio on Mac mini paused");
 
       await ask("account-disconnect", { accountId: account.id, deviceId: "mini" });
       expect(signOut).toHaveBeenCalledWith("mini", account.id);
-      expect(await feed()).toContain("First mate · account Studio on Mac mini disconnected");
+      expect(await feed()).toContain("First mate\u2003account Studio on Mac mini disconnected");
+
+      // A further account (#2834) is signed out by its key; the feed names its host, never the key.
+      const signedOut = async () => (await feed()).filter((line) => line.includes("signed out on"));
+      await ask("forge-sign-out", { host: "github.com+96e8e841738464d4", deviceId: "mini" });
+      expect(signOutForge).toHaveBeenCalledWith("mini", "github.com+96e8e841738464d4");
+      expect(await signedOut()).toEqual(["First mate\u2003GitHub signed out on Mac mini"]);
 
       await ask("forge-sign-out", { host: "github.com", deviceId: "mini" });
       expect(signOutForge).toHaveBeenCalledWith("mini", "github.com");
-      expect(await feed()).toContain("First mate · GitHub signed out on Mac mini");
+      expect(await signedOut()).toEqual([
+        "First mate\u2003GitHub signed out on Mac mini",
+        "First mate\u2003GitHub signed out on Mac mini",
+      ]);
       expect(await core.dispatch("inf:accounts:list", [])).toEqual(home);
 
       await core.dispatch("inf:quota:refresh", []);

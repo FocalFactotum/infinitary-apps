@@ -134,6 +134,18 @@ describe("the catalogs' layout", () => {
     expect(glossaryProblems(readGlossaries())).toEqual([]);
   });
 
+  // An em space looks like an ordinary one in an editor, so a
+  // translator sees the space between two facts as its escape.
+  it("writes the space between two facts as an escape, in a catalog and in Android's strings", () => {
+    const laid = Object.values(catalogLayout(catalog)).join("");
+    expect(laid).toContain('"phoneAskedLabel": "{name}\\u2003{when}"');
+    expect(laid).not.toContain("\u2003");
+    const { phone } = compileCatalogs({ en: english });
+    const android = phone["android/app/src/main/res/values/strings.xml"];
+    expect(android).toContain('<string name="phoneAskedLabel">%1$s\\u2003%2$s</string>');
+    expect(android).not.toContain("\u2003");
+  });
+
   it("refuses an area file out of name order, a message in another area's file and a file from before the move", () => {
     const { fileAdd, fileCancel, ...rest } = JSON.parse(files.en.file ?? "{}") as Record<
       string,
@@ -201,6 +213,18 @@ describe("the phone's own messages", () => {
     const { output, phone } = compileCatalogs({ en: english }, infoPlist);
     expect(phone[PHONE_MESSAGES_PATH]).toContain("func `phoneCommonCancel`()");
     expect(output).not.toContain("phoneCommonCancel");
+  });
+
+  // The approved plan for opening the first mate in a browser, part 4: a phone's browser shows the
+  // iPhone app's screens, in every language.
+  it("compile for the window too when its phone layout draws them, in every language", () => {
+    const { output, translations } = compileCatalogs(readCatalogs(), infoPlist);
+    expect(output).toContain("export function phoneActivityEmpty(): string");
+    const without = Object.entries(translations)
+      .filter(([, words]) => !words.includes("  phoneActivityEmpty: `"))
+      .map(([tag]) => tag);
+    expect(Object.keys(translations)).toContain("ja");
+    expect(without).toEqual([]);
   });
 
   it("word each permission prompt in InfoPlist.strings, and refuse an Info.plist that drifted from the catalog", () => {

@@ -26,7 +26,7 @@ import { quotaEntryForPiProvider } from "../quota/auth";
 import { stampSnapshot } from "../quota/creditsSwitch";
 import { createQuotaHttp, type QuotaHttp } from "../quota/http";
 import { PushedQuotaStore, pushedProviderViews } from "../quota/pushedQuota";
-import { mergeStaleProviders } from "../quota/quotaService";
+import { layRows, mergeStaleProviders } from "../quota/quotaService";
 import { readStandIns } from "../standIns";
 
 /**
@@ -91,6 +91,10 @@ export type ComputerAccounts = {
    * reading.
    */
   setKeepGoingOnCredits: (accountId: string, on: boolean) => void;
+  /** The captain's own Recheck: ends refusals held where the switch is on (`OwnAllowance.recheckCredits`). */
+  recheckCredits?: () => void;
+  /** A paid request a provider served a session here (`OwnAllowance.noteServedPaid`); the home hears a change. */
+  noteServedPaid?: (accountId: string, startedAt: number) => void;
   /**
    * Records a typed cut-off a turn here met on its account
    * (`OwnAllowance.noteCutOff`), against this computer's latest reading.
@@ -288,8 +292,7 @@ export async function startComputerAccounts(
   // Keep going on credits (docs/quota.md), saved on this computer's own
   // accounts: laid over each reading as the home lays its own, so the home
   // routes a spent account here on credits while the switch serves.
-  const stamped = (): QuotaSnapshotView | null =>
-    latest && stampSnapshot(latest, (accountId) => vault.servesOnCredits(accountId));
+  const stamped = (): QuotaSnapshotView | null => latest && stampSnapshot(latest, vault);
   let reading: Promise<QuotaSnapshotView | null> | undefined;
   const readAllowance = (reason: string): Promise<QuotaSnapshotView | null> => {
     // Each account's own model list is read here when it is first seen and
@@ -347,6 +350,12 @@ export async function startComputerAccounts(
     {
       latest: () => stamped() ?? undefined,
       refresh: async (reason) => (await readAllowance(reason)) ?? undefined,
+      lay: async (rows) => {
+        await reading;
+        if (!latest) return;
+        latest = layRows(latest, rows(now()));
+        options.onAllowance(stamped() ?? latest);
+      },
     },
     noteCutOff,
     { served, accountsDir },
@@ -355,13 +364,7 @@ export async function startComputerAccounts(
   void antigravity.settled().then((settled) => {
     if (settled) options.onModels?.();
   });
-  const readAntigravity = async (reason: string) => {
-    if (reason !== "pushed") {
-      void antigravity.checkOffers({ staleOnly: true });
-      if (reason === "sign-in" || reason === "demand") await antigravity.press();
-    }
-    return readAllowance(reason);
-  };
+  const readAntigravity = antigravityAllowanceReader(antigravity, readAllowance);
   let timers: NodeJS.Timeout[] = [];
   if (options.clock !== false) {
     void servedStarters.refresh();
@@ -386,6 +389,12 @@ export async function startComputerAccounts(
     checkModels: own.checkAccount,
     setKeepGoingOnCredits: (accountId, on) =>
       sensor.setKeepGoingOnCredits(accountId, on, stamped()),
+    recheckCredits: () => sensor.recheckCredits(),
+    noteServedPaid: (accountId, startedAt) => {
+      if (!sensor.noteServedPaid(accountId, startedAt, stamped())) return;
+      const view = stamped();
+      if (view) options.onAllowance(view);
+    },
     noteCutOff,
     recordClaudeRateLimit: (accountId, reading) =>
       words.rateLimit(accountId, reading, () => void readAllowance("pushed")),
@@ -410,6 +419,25 @@ export async function startComputerAccounts(
       for (const timer of timers) clearInterval(timer);
       timers = [];
     },
+  };
+}
+
+/**
+ * A work computer's allowance read, which no sensor does for Antigravity: its
+ * own start and five-minute timer are the quota schedule here (`startup`,
+ * `interval`), and a sign-in or a press reads at once.
+ */
+export function antigravityAllowanceReader(
+  antigravity: Pick<AntigravityHome, "checkOffers" | "press" | "scheduled">,
+  readAllowance: (reason: string) => Promise<QuotaSnapshotView | null>,
+): (reason: string) => Promise<QuotaSnapshotView | null> {
+  return async (reason) => {
+    if (reason !== "pushed") {
+      void antigravity.checkOffers({ staleOnly: true });
+      if (reason === "sign-in" || reason === "demand") await antigravity.press();
+      if (reason === "startup" || reason === "interval") antigravity.scheduled();
+    }
+    return readAllowance(reason);
   };
 }
 

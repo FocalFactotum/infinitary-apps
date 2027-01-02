@@ -61,9 +61,10 @@ const WINDOW_LABELS: Record<string, string> = {
 function windowLabel(windowId: string): string {
   const known = WINDOW_LABELS[windowId];
   if (known) return known;
-  // A model group's weekly limit (`groupWindowId`, Antigravity) by the families it names.
-  const group = /^model:([a-z0-9+]+):7d$/.exec(windowId)?.[1];
-  if (group) return `${WINDOW_LABELS.seven_day} (${group.split("+").map(familyName).join(", ")})`;
+  // A model group's own limit (`groupWindowId`, Antigravity) by the families it names.
+  const [, group, length] = /^model:([a-z0-9+]+):(5h|7d)$/.exec(windowId) ?? [];
+  if (group)
+    return `${length === "5h" ? WINDOW_LABELS.five_hour : WINDOW_LABELS.seven_day} (${group.split("+").map(familyName).join(", ")})`;
   return windowId.replace(/_/g, " ");
 }
 
@@ -321,13 +322,17 @@ export function withRejectedReadings(
       now,
     }),
   );
-  const refused = new Set(zero.map((window) => window.id));
+  const refused = new Map(zero.map((window) => [window.id, window]));
   if (view.status === "ok") {
+    // A refused meter keeps its place, so the row's meters never trade places.
+    const windows = view.windows.map((window) => refused.get(window.id) ?? window);
+    const unsensed = zero.filter((window) => !view.windows.some(({ id }) => id === window.id));
     return {
       ...view,
-      windows: [...view.windows.filter((window) => !refused.has(window.id)), ...zero].sort((a, b) =>
-        a.id.localeCompare(b.id),
-      ),
+      windows:
+        unsensed.length === 0
+          ? windows
+          : [...windows, ...unsensed].sort((a, b) => a.id.localeCompare(b.id)),
     };
   }
   const { reason: _reason, detail: _detail, retryAfter: _retryAfter, ...rest } = view;

@@ -30,7 +30,7 @@ import { isFeedbackRequest } from "@shared/feedback";
 import { ridingAndMore } from "@shared/pictureSets";
 import { SERVED_WORDS_MARK, type ServedOrigin, typedWords } from "@shared/servedFrame";
 import type { Through } from "@shared/through";
-import { type AppToolWordsMode, appTool, seatTool } from "../axi/appToolWords";
+import { appTool, seatTool } from "../axi/appToolWords";
 import type { CaptainInputPlace } from "../devices/captainPlaces";
 import { FROM_THE_COMMAND } from "../integrations/commandWords";
 import type { MessageFile } from "../overflow";
@@ -45,6 +45,7 @@ import {
 } from "./captainWakes";
 import { COMMAND_WORDS, type CommandAnsweredFacts } from "./commandWakes";
 import { DELIVERY_WORDS, type DeliveryFacts } from "./deliveryWakes";
+import type { InterruptedRun } from "./firstmateInterrupt";
 import {
   briefedFilesLine,
   briefedPicturesLine,
@@ -79,11 +80,7 @@ import { type UnaskedStopFacts, unaskedStopWords } from "./unaskedStopNotice";
  * merge approval stands (FI3-662), followed by the mark; a scripted stand-in
  * reads the mark after them.
  */
-export function guidanceMarkWords(mode?: AppToolWordsMode): string {
-  return `${appTool("check_change", mode)} captainGuidance with mark`;
-}
-
-export const GUIDANCE_MARK_WORDS = guidanceMarkWords("tools");
+export const GUIDANCE_MARK_WORDS = `${appTool("check_change")} captainGuidance with mark`;
 
 /** The line under the captain's words his own command sent (INF-3898 piece 2). */
 export const CAPTAIN_WORDS_FROM_THE_COMMAND = `Sent ${FROM_THE_COMMAND}.`;
@@ -93,9 +90,13 @@ export const CAPTAIN_WORDS_FROM_THE_COMMAND = `Sent ${FROM_THE_COMMAND}.`;
  * the call's voice speaks the reply aloud as the first mate, the first mate
  * answers before other work and may say it mid-turn (`say_on_call`), and an
  * action the core keeps for the captain's own typed words still needs them.
+ * It asks for a runbook's guide by itself because the core ties that reading
+ * to a turn's first tool call: without it, Claude answered "What day is it
+ * today?" with no call at all and never read the guide it read when the same
+ * words were typed.
  */
 export function spokenOnACallNote(): string {
-  return `Spoken on a call with the captain, as a transcript of their speech: your reply's words are spoken aloud to them in your voice. Act on these words as the captain's message, except an action that needs their own typed words, which you ask for on a card. Answer them before any other work in this turn: once you have the answer, say it with ${seatTool("say_on_call")}, then do the rest; without it, only your closing words are spoken, after the whole turn. Answer every spoken message since your last reply in one or two short sentences for the ear, with no list, link or markup; anything longer, or a choice, goes on a card the captain can see.`;
+  return `Spoken on a call with the captain, as a transcript of their speech: your reply's words are spoken aloud to them in your voice. Act on these words as the captain's message, except an action that needs their own typed words, which you ask for on a card. Spoken words follow the captain's runbooks and directions exactly as typed ones do, however short the answer: before you say anything, look down the guides in your context, and when one's moment has come and its words are not yet in this conversation, read it whole, in the same command as your first lookup. That reading is part of answering, not other work. Then answer them before any other work in this turn: once you have the answer, say it with ${seatTool("say_on_call")}, then do the rest; without it, only your closing words are spoken, after the whole turn. Answer every spoken message since your last reply in one or two short sentences for the ear, with no list, link or markup; anything longer, or a choice, goes on a card the captain can see.`;
 }
 
 /**
@@ -108,7 +109,7 @@ export const FEEDBACK_REQUEST_NOTE =
 
 function guidanceMarkNote(mark: number, issuer: MergeIssuer | undefined): string {
   // i18n-exempt: guidance attached to a crewmate’s wake
-  return `[kept merge] ${approvalOwner(issuer, true)} merge approval on this task stands, so ${issuer === "captain" ? "these words of theirs" : "the captain's words"} hold its merge until you declare their impact: ${guidanceMarkWords()} ${mark} - none if they leave the approved work as it was, changed-work if they change it (then put up a new merge card when the work is ready).`;
+  return `[kept merge] ${approvalOwner(issuer, true)} merge approval on this task stands, so ${issuer === "captain" ? "these words of theirs" : "the captain's words"} hold its merge until you declare their impact: ${GUIDANCE_MARK_WORDS} ${mark} - none if they leave the approved work as it was, changed-work if they change it (then put up a new merge card when the work is ready).`;
 }
 
 /** The task a hold-shaped wake is about, as its ways block names it. */
@@ -158,6 +159,8 @@ type CarrierFacts =
       place?: CaptainInputPlace;
       /** Spoken on a call with the first mate (docs/live-voice.md). */
       spoken?: true;
+      /** The captain interrupted the turn it was in, so its set-aside row waits for their Try again. */
+      interrupted?: InterruptedRun;
     }
   | {
       /** Guidance whose pictures a legacy durable copy could not keep, and says so. */
@@ -551,12 +554,28 @@ export function leadingFirst<Row extends Pick<InboxRow, "facts">>(rows: readonly
  * so the crewmate reads a replay as one, never as new work.
  */
 export function laneTurnText(rows: readonly InboxRow[]): string {
-  return leadingFirst(rows)
-    .map((row) => {
+  const ordered = leadingFirst(rows);
+  // The record as it stands now is one text for the whole turn, so it is said once, after the last words it stands beside.
+  const last = ordered.findLastIndex((row) => row.onRecord !== undefined);
+  return ordered
+    .map((row, at) => {
       const body = renderWake(row);
-      return row.cuts > 0 ? `${RESTART_REPLAY_NOTE}\n\n${body}` : body;
+      const served = row.cuts > 0 ? `${RESTART_REPLAY_NOTE}\n\n${body}` : body;
+      return at === last ? `${served}\n\n${row.onRecord}` : served;
     })
     .join("\n\n");
+}
+
+/**
+ * Whether a row passes one agent's words to a task's crewmate: the host's
+ * hand-off of another crewmate's, or a first mate's message, which a tracked
+ * answer's wrappers carry without its origin mark.
+ */
+export function passesAgentWords(row: Pick<InboxRow, "facts" | "fromFirstmate">): boolean {
+  if (row.fromFirstmate || innerKindOf(row.facts) === "review-handoff") return true;
+  for (let facts = row.facts; facts; facts = wrappedOf(facts))
+    if (facts.kind === "response-request" || facts.kind === "responses-cancelled") return true;
+  return false;
 }
 
 /**

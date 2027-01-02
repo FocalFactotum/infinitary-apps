@@ -2,6 +2,7 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ComputerResourcesView } from "@shared/resources";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeLoadLines } from "../../../tests/helpers/closeLoadLines";
 import { readLoadJournal } from "../../../tests/helpers/loadJournal";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { ComputerLoads } from "./computerLoads";
@@ -42,9 +43,9 @@ const demand = { cpu: 4, memoryBytes: 1024 ** 3 };
 
 const lines: LoadLine[] = [];
 const restores: (() => void)[] = [];
-afterEach(() => {
+afterEach(async () => {
   for (const restore of restores.splice(0)) restore();
-  for (const line of lines.splice(0)) line.dispose();
+  await closeLoadLines(lines);
   vi.restoreAllMocks();
 });
 
@@ -100,6 +101,7 @@ describe("a heavy-run line whose holds could not be kept (#1536)", () => {
 
     chmodSync(folder, 0o700);
     firstRunEnds(made);
+    await made.written();
     expect(made.reading().stopped).toBeUndefined();
     const second = await made.forTask("second").claim({ pid: pid(1), demand });
     expect(second.state).toBe("running");
@@ -162,6 +164,7 @@ describe("a heavy-run line whose holds could not be kept (#1536)", () => {
     chmodSync(folder, 0o500);
     restores.push(() => chmodSync(folder, 0o700));
     firstRunEnds(work.line);
+    await work.line.written();
 
     const home = new ComputerLoads({
       local: { snapshot: () => ({ runs: [] }), reconsider: () => {}, taskIds: () => [] },

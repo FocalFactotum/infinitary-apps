@@ -1,4 +1,5 @@
-import { readdir, readlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { readdir, readFile, readlink, stat } from "node:fs/promises";
 import { hostEnv } from "../hostEnv";
 import { programEnd, programFailure } from "../programThread";
 import { execFailure } from "./execFailure";
@@ -15,6 +16,10 @@ import { execFailure } from "./execFailure";
  * it could not list. lsof exits 1 when some listing failed, with what it
  * could read on stdout, which is kept; a reading stopped at its time limit
  * is cut short, so it is null. `failed` hears why a null came back.
+ *
+ * `keep`, for a listing in `-F0` fields, where a newline ends each process's
+ * and each file's set of fields, passes on only the sets it matches, so
+ * `maxBuffer` bounds what the caller reads and never what it discards.
  */
 export async function readLsof(
   select: readonly string[],
@@ -22,6 +27,7 @@ export async function readLsof(
     timeoutMs: number;
     maxBuffer?: number;
     requireComplete?: boolean;
+    keep?: RegExp;
     failed?: (why: string) => void;
   },
 ): Promise<string | null> {
@@ -34,6 +40,7 @@ export async function readLsof(
       args: ["-b", "-n", "-P", "-w", ...select],
       env: hostEnv({ LC_ALL: "C" }),
       maxBuffer: options.maxBuffer ?? 1024 * 1024,
+      ...(options.keep ? { keepLines: options.keep } : {}),
     },
     options.timeoutMs,
   );
@@ -60,4 +67,30 @@ export async function procOpenFiles(pid: number): Promise<string[]> {
     fds.map((fd) => readlink(`/proc/${pid}/fd/${fd}`).catch(() => "")),
   );
   return targets.filter((target) => target !== "");
+}
+
+/**
+ * The files and disks a program on Linux has open for writing. One with no
+ * name left, such as the shared memory of a virtual machine, is left out: it
+ * is no file anyone keeps.
+ */
+export async function procWrittenFiles(pid: number): Promise<string[]> {
+  const fds = await readdir(`/proc/${pid}/fd`).catch(() => [] as string[]);
+  const written = await Promise.all(
+    fds.map(async (fd) => {
+      try {
+        const info = await readFile(`/proc/${pid}/fdinfo/${fd}`, "utf8");
+        const flags = Number.parseInt(/^flags:\s*([0-7]+)/m.exec(info)?.[1] ?? "0", 8);
+        if ((flags & (constants.O_WRONLY | constants.O_RDWR)) === 0) return "";
+        const file = await readlink(`/proc/${pid}/fd/${fd}`);
+        if (!file.startsWith("/") || file.startsWith("/memfd:") || file.endsWith(" (deleted)"))
+          return "";
+        const kind = await stat(`/proc/${pid}/fd/${fd}`);
+        return kind.isFile() || kind.isBlockDevice() ? file : "";
+      } catch {
+        return "";
+      }
+    }),
+  );
+  return written.filter((file) => file !== "");
 }

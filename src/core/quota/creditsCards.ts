@@ -38,6 +38,8 @@ export type CreditsCardsOptions = {
     placeOf: (deviceId: string) => Pick<SignInPlace, "where" | "said"> | undefined;
     /** Whether that computer can use a saved reset now: it takes the order and is in reach. */
     canUseSavedReset: (deviceId: string) => boolean;
+    /** Whether that computer takes the switch for a provider whose credits it learns (`learnsCredits`). */
+    takesLearnedCredits: (deviceId: string) => boolean;
   };
   /**
    * Whether a run-out card may offer to turn on the account's Use saved
@@ -74,9 +76,10 @@ export class CreditsCards {
   /**
    * A committed crew decision dropped a level or waits on these providers'
    * spent allowance, on this Mac or on `deviceId`: the run-out card, once
-   * per spent allowance of an account.
+   * per spent allowance of an account. With `accountId`, that account alone,
+   * whose spent allowance began to hold crew work.
    */
-  spentAt(piProviders: string[], deviceId?: string): void {
+  spentAt(piProviders: string[], deviceId?: string, accountId?: string): void {
     if (!deviceId) {
       for (const offer of creditsOffers(
         this.options.latest(),
@@ -85,6 +88,7 @@ export class CreditsCards {
         this.options.onHere,
         this.options.now(),
       )) {
+        if (accountId && offer.accountId !== accountId) continue;
         const auto = this.autoOffer(offer, offer.accountId);
         const choices = creditsOfferChoices({ ...offer, ...auto });
         if (
@@ -99,6 +103,7 @@ export class CreditsCards {
     const place = this.options.computers.placeOf(deviceId);
     if (!place) return;
     const resets = this.options.computers.canUseSavedReset(deviceId);
+    const learned = this.options.computers.takesLearnedCredits(deviceId);
     const offered = this.offeredOn(deviceId);
     for (const offer of creditsOffers(
       this.options.computers.lastSaid(deviceId)?.quota ?? undefined,
@@ -107,9 +112,15 @@ export class CreditsCards {
       this.onThere(deviceId),
       this.options.now(),
     )) {
+      if (accountId && offer.accountId !== accountId) continue;
       // A computer that cannot use a saved reset now is offered none: an older one, or one out of reach.
-      const { savedResets, ...rest } = offer;
-      const shown: CreditsOffer = resets ? offer : rest;
+      const { savedResets, credits, ...rest } = offer;
+      const shown: CreditsOffer = {
+        ...rest,
+        // An older one refuses the switch for a provider that never says what its credits are.
+        ...(credits && (learned || !credits.unknown) ? { credits } : {}),
+        ...(resets && savedResets ? { savedResets } : {}),
+      };
       if (!shown.credits && !shown.savedResets) continue;
       const auto = this.autoOffer(shown, shown.accountId, deviceId);
       const choices = creditsOfferChoices({ ...shown, ...auto });

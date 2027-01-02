@@ -140,6 +140,7 @@ function comparingPlacement(
       inOrder: orderPolicyOnlyRoute,
       preview: () => mockRoute,
       commit: (_taskId: string, preview: RoutePreview) => preview.result,
+      propose: (_taskId: string, preview: RoutePreview) => preview.result,
     } as unknown as Router,
     repo: (id) => repos.get(id),
     catalog: () => [],
@@ -171,11 +172,14 @@ async function placedTask(
     checkedOutThere?: string;
     // The captain asked for the strongest model, and only a lower one is served now.
     premiumAsk?: boolean;
+    // The model the captain named, which is not the one the stand-in crewmate runs on.
+    named?: string;
   } = {},
 ) {
   const crew = fakeCrewmate();
   const work = scratchDir("inf5142-worker-");
   const away = new Set<string>();
+  const forgotten = new Set<string>();
   const refusing = new Set<string>();
   const opens: string[] = [];
   const nameOf = (id: string) =>
@@ -190,7 +194,10 @@ async function placedTask(
   );
   const bringBranchHome = vi.fn(async (): Promise<string | undefined> => undefined);
   const machines = {
-    computers: () => (options.compared ? [MACHINE, STUDIO] : [MACHINE, SOURCE_MACHINE]),
+    computers: () =>
+      (options.compared ? [MACHINE, STUDIO] : [MACHINE, SOURCE_MACHINE]).filter(
+        (id) => !forgotten.has(id),
+      ),
     nameOf,
     placeOf: (id: string) => {
       const who = nameOf(id);
@@ -324,24 +331,27 @@ async function placedTask(
       deliverable: "change",
       ...(source ? { branch_from: source.key } : {}),
       ...(options.premiumAsk ? { premium_ask: true } : {}),
+      ...(options.named ? { override_model_id: options.named } : {}),
     },
   });
   // Live work on the second computer that this task, run here, replaces.
-  if (options.liveSource) {
-    const live = seedTask(h.tasks, {
-      id: "5142dddd",
+  const liveThere = (id: string) => {
+    seedTask(h.tasks, {
+      id,
       title: "Live work",
       repoId: repo.id,
       prompt: "p",
       status: "completed",
       deviceId: SOURCE_MACHINE,
-      worktreeDir: "/live/there",
+      worktreeDir: `/live/${id}`,
       branch: "fm/task-live",
       shape: { kind: "chore", deliverable: "change" },
     });
-    h.tasks.close(live.id, { status: "dropped", reason: "cancelled", actor: "host" });
-    h.tasks.graph.link(live.id, task.id, "replaced-by", "firstmate");
-  } else if (!options.automatic)
+    h.tasks.close(id, { status: "dropped", reason: "cancelled", actor: "host" });
+    h.tasks.graph.link(id, task.id, "replaced-by", "firstmate");
+  };
+  if (options.liveSource) liveThere("5142dddd");
+  else if (!options.automatic)
     h.tasks.updateFields(task.id, { runsOn: { ask: MACHINE, words: NAME } }, "firstmate");
   return {
     ...h,
@@ -350,6 +360,8 @@ async function placedTask(
     sourceRef,
     bringBranchHome,
     away,
+    forgotten,
+    liveThere,
     refusing,
     opens,
     repo,
@@ -384,6 +396,16 @@ describe("a start that loses its computer", () => {
     expect(h.tasks.get(h.taskId)?.status).toBe("active");
     expect(h.prepare).toHaveBeenCalledTimes(2);
     expect(h.crew.promptCalls).toHaveLength(1);
+    expect(heardOf(h.ops, h.taskId)).toEqual([]);
+  });
+
+  it("starts again without a wake about the model it named, which its record says", async () => {
+    const h = await placedTask({ named: "meter-9" });
+    h.prepare.mockRejectedValueOnce(new DeviceOutOfReachError(WENT));
+    await h.supervisor.starts.dispatchQueuedTask(h.taskId);
+    await h.supervisor.starts.dispatchQueuedTask(h.taskId);
+    await tick();
+    expect(h.tasks.get(h.taskId)?.status).toBe("active");
     expect(heardOf(h.ops, h.taskId)).toEqual([]);
   });
 
@@ -532,6 +554,83 @@ describe("a task that branches from work kept here", () => {
     );
     const carried = `refs/infinitary/sources/${h.taskId}-${source.id}`;
     expect(h.crew.promptCalls[0]).toContain(`git reset --hard ${carried}`);
+  });
+
+  /** Work closed here whose branch just went, and a queued task of `builds` that runs elsewhere. */
+  function besideAClose(
+    h: Awaited<ReturnType<typeof placedTask>>,
+    builds: (key: string) => { branch_from?: string; merge_from?: string[]; basis?: string },
+    saves: boolean,
+  ) {
+    const git = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-C", h.repo.path, "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args],
+        { encoding: "utf8" },
+      ).trim();
+    git("commit", "--allow-empty", "--quiet", "-m", "feat: cap the meter");
+    const saved = git("rev-parse", "HEAD");
+    const source = seedTask(h.tasks, {
+      id: "5142cccc",
+      title: "Cap the meter",
+      repoId: h.repo.id,
+      status: "completed",
+      worktreeDir: "/closing/here",
+      branch: "fm/task-gone",
+      outcome: "Capped the meter.",
+      shape: { kind: "chore", deliverable: "change" },
+    });
+    h.tasks.close(source.id, { status: "done", reason: "finished", actor: "host" });
+    const ref = `refs/infinitary/kept/${source.id}`;
+    vi.spyOn(h.supervisor.settling.closing, "workspaceRetired").mockImplementation(async () => {
+      if (saves) git("update-ref", ref, saved);
+      h.tasks.placement.markWorkspaceRemoved(source.id);
+      h.tasks.note(source.id, saves ? "its work is saved" : "nothing to save", {
+        news: false,
+        ...(saves ? { data: { saved: { ref } } } : {}),
+      });
+    });
+    const task = seedTask(h.tasks, {
+      id: "5142eeee",
+      title: "Polish the meter",
+      repoId: h.repo.id,
+      prompt: "polish it",
+      status: "queued",
+      startPolicy: "when-ready",
+      shape: { kind: "chore", deliverable: "change", ...builds(source.key) },
+    });
+    h.tasks.updateFields(task.id, { runsOn: { ask: MACHINE, words: NAME } }, "firstmate");
+    return { source, task, saved };
+  }
+
+  // INF-20218's review: a close deletes the branch once the work is saved, and
+  // asking that computer what it holds leaves time for one, so the commit crosses.
+  it.each([
+    { how: "branches from", builds: (key: string) => ({ branch_from: key }) },
+    { how: "combines", builds: (key: string) => ({ merge_from: [key] }) },
+    { how: "is built on", builds: (key: string) => ({ basis: key }) },
+  ])("carries the saved commit of work it $how whose branch just went", async ({ builds }) => {
+    const h = await placedTask();
+    const { source, task, saved } = besideAClose(h, builds, true);
+    await h.supervisor.starts.dispatchQueuedTask(task.id);
+    await tick();
+    expect(h.sourceRef).toHaveBeenCalledExactlyOnceWith(
+      MACHINE,
+      task.id,
+      h.repo.id,
+      source.id,
+      saved,
+    );
+    expect(h.crew.promptCalls[0]).toContain(`refs/infinitary/sources/${task.id}-${source.id}`);
+  });
+
+  it("starts with nothing carried when the work it is built on closed with nothing to save", async () => {
+    const h = await placedTask();
+    const { task } = besideAClose(h, (key) => ({ basis: key }), false);
+    await h.supervisor.starts.dispatchQueuedTask(task.id);
+    await tick();
+    expect(h.tasks.get(task.id)?.status).toBe("active");
+    expect(h.sourceRef).not.toHaveBeenCalled();
   });
 
   it("is told nothing of that work when it starts on an approved version instead", async () => {
@@ -743,17 +842,37 @@ describe("a start whose brief reads from another computer", () => {
     expect(heardOf(h.ops, h.taskId)).toEqual([]);
   });
 
-  it("waits no more once its brief no longer reads that source", async () => {
+  // INF-5142 part 4: a lost start waits only while it still needs what it lost.
+  it.each<[string, number, (h: Awaited<ReturnType<typeof placedTask>>) => void]>([
+    [
+      "its brief no longer reads that source",
+      1,
+      (h) => h.tasks.graph.unlink("5142dddd", h.taskId, "replaced-by", "firstmate"),
+    ],
+    [
+      "that source's work is on another computer",
+      2,
+      (h) => h.tasks.placement.setDevice("5142dddd", MACHINE),
+    ],
+    [
+      "its brief reads only another task's work there",
+      2,
+      (h) => {
+        h.tasks.graph.unlink("5142dddd", h.taskId, "replaced-by", "firstmate");
+        h.liveThere("5142eeee");
+      },
+    ],
+    ["that computer left the list", 2, (h) => h.forgotten.add(SOURCE_MACHINE)],
+  ])("waits no more once %s", async (_how, reads, change) => {
     const h = await placedTask({ liveSource: true });
     h.bringBranchHome.mockRejectedValueOnce(new DeviceOutOfReachError(WENT));
     await h.supervisor.starts.dispatchQueuedTask(h.taskId);
     h.away.add(SOURCE_MACHINE);
-    // It no longer replaces that task, so its brief reads nothing there.
-    h.tasks.graph.unlink("5142dddd", h.taskId, "replaced-by", "firstmate");
+    change(h);
     await h.supervisor.starts.dispatchQueuedTask(h.taskId);
     await tick();
     expect(h.tasks.get(h.taskId)?.status).toBe("active");
-    expect(h.bringBranchHome).toHaveBeenCalledTimes(1);
+    expect(h.bringBranchHome).toHaveBeenCalledTimes(reads);
     expect(heardOf(h.ops, h.taskId)).toEqual([]);
   });
 });

@@ -1,5 +1,7 @@
 import type { Card, CardObservation } from "@shared/cards";
+import type { TaskSandbox } from "@shared/cloudSandboxes";
 import type { TaskCostView } from "@shared/costLimit";
+import type { CrewMoveFact } from "@shared/crewMove";
 import type {
   CrewPicture,
   CrewResultText,
@@ -7,6 +9,7 @@ import type {
   CrewTranscriptTail,
 } from "@shared/crewTranscript";
 import type { FmEvent } from "@shared/events";
+import type { SecretAsk, ShownSecret } from "@shared/hiddenSecrets";
 import type { ValidationEvidence } from "@shared/liveValidation";
 import type { ModelChoice } from "@shared/modelChoice";
 import type { ModelReason } from "@shared/modelReason";
@@ -15,14 +18,15 @@ import type { KeptPutOff } from "@shared/putOff";
 import type { RepoDelivery } from "@shared/repos";
 import type { TaskBrowserFact } from "@shared/taskBrowser";
 import type { PolicyRepo, TaskRunsOn } from "@shared/taskPolicies";
-import type { TaskActionLine, TaskCardRow, TaskPlace, TaskView } from "@shared/tasks";
-import type { TaskTime } from "@shared/taskTime";
+import type { TaskActionLine, TaskCardRow, TaskDetail, TaskPlace, TaskView } from "@shared/tasks";
 import type { WorkPosture } from "@shared/workPosture";
 import type { CoreEventSink } from "../events";
+import type { HiddenText } from "../observe/hiddenText";
 import type { TaskEvent } from "../storage/taskEventStore";
 import type { TaskRecord } from "../storage/taskRecords";
 import type { ClosedTaskSearch, ClosedTaskSearchInput } from "../storage/taskSelection";
 import type { Parts, TurnOptions } from "../turnParts";
+import type { SavedAskFact } from "./savedAskLine";
 import type { TaskService } from "./taskService";
 import type { TaskTimeline } from "./taskTimeline";
 import type { TaskWaitFacts } from "./taskWaits";
@@ -60,6 +64,8 @@ export type TaskProtocolOptions = {
       extraIds: readonly string[],
       evidence?: readonly CardObservation[],
     ): Parts<TaskCardRow[]>;
+    /** A task's newest answered card, closed (`CardService.answeredCardOf`). */
+    answeredCardOf?(taskId: string): string | undefined;
     /**
      * The task's card observations, oldest first: a record's read takes them once and hands
      * them to its time, timeline and Cards row, which would each read them again (#2092).
@@ -101,6 +107,15 @@ export type TaskProtocolOptions = {
     tail(transcript: CrewTranscript, base: string): CrewTranscriptTail | null;
     result(record: TaskRecord, ref: string): CrewResultText | null;
     picture(record: TaskRecord, ref: string): CrewPicture | null;
+    /** The one hidden value a press asks for, read again and kept nowhere (docs/private-details.md). */
+    secret(
+      record: TaskRecord,
+      events: readonly TaskEvent[],
+      closed: boolean,
+      servedBrief: (receipt: TaskEvent) => string,
+      ask: SecretAsk,
+      writing: HiddenText,
+    ): ShownSecret | null;
   };
   /** Deliver the focusable stack before any board shortcuts to it. */
   beforePush?: () => void;
@@ -131,13 +146,13 @@ export type TaskProtocolOptions = {
   modelChoice?: (record: TaskRecord) => ModelChoice | undefined;
   /**
    * Where the task's time went, read from its kept records now (docs/task-record.md, "Where a task's time went");
-   * `evidence` is its card observations when the read already holds them.
+   * `evidence` is its card observations when the read already holds them. Both clocks are of one read.
    */
   time?: (
     record: TaskRecord,
     events: readonly TaskEvent[],
     evidence?: readonly CardObservation[],
-  ) => TaskTime | undefined;
+  ) => Required<Pick<TaskDetail, "time" | "splitTime">> | undefined;
   /** Live family spend through the cost-limit owner. */
   cost?: (record: TaskRecord) => TaskCostView | undefined;
   /** Where a task runs (`TaskDetail.runsOn`); absent when no other computer could run it. */
@@ -147,6 +162,10 @@ export type TaskProtocolOptions = {
    * (`TaskView.place`); absent for a task this Mac runs.
    */
   place?: (record: TaskRecord) => TaskPlace | undefined;
+  /** The cloud sandbox an active task works in (`TaskView.sandbox`); absent for every other task. */
+  sandbox?: (record: TaskRecord) => TaskSandbox | undefined;
+  /** A started task's move while it waits or crosses, its ends by id (`TaskView.crewMove`). */
+  crewMove?: (record: TaskRecord) => CrewMoveFact | undefined;
   /**
    * Whether started work may move to another computer, and the move that
    * stands (`TaskView.movable`, `TaskView.computerMove`; docs/helper.md,
@@ -161,6 +180,8 @@ export type TaskProtocolOptions = {
     TaskView,
     "movable" | "computerMove" | "modelSwitch" | "modelSwitchable" | "effortSwitch"
   >;
+  /** What the first mate asked of each task that the app is still carrying out (`TaskView.savedAsk`), read once per read. */
+  savedAsks?: () => ReadonlyMap<string, SavedAskFact>;
   /** An accepted start the board should show before the row is claimed. */
   startAttempt?: (taskId: string) => { phase: "preparing" | "checking"; since: number } | undefined;
   /** The event seam every FmEvent crosses (feed persistence, Observe, clients). */

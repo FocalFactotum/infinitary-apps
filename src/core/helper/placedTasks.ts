@@ -1,7 +1,6 @@
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -31,6 +30,7 @@ import { placedSecretReceiptSchema } from "@shared/workSecrets";
 import { staySchema } from "@shared/workStay";
 import { z } from "zod";
 import { crewStore, isCrewStore, removeStore } from "../antigravity/antigravityHomes";
+import { folderEntries } from "../files/holdsNoFiles";
 import { openFound, plainFiles } from "../files/noFollow";
 import { writePiece } from "../files/pieces";
 import { KeyedTurns } from "../keyedTurns";
@@ -48,6 +48,7 @@ import { provisionTaskTemp, removeOwnedTempFolder } from "../tasks/taskTemp";
 import { sha256Of } from "../workspace/bundles";
 import { migrateConversations } from "./migrateConversations";
 import { type OutboxTransportFactory, OutboxWriter, outboxThread } from "./outboxWriter";
+import { isTaskFolder, removeTaskFolder } from "./taskFolders";
 
 /**
  * The one writer over `userData/work/tasks/` on a computer that runs work
@@ -123,7 +124,21 @@ export type ReplacedHere = { replaced: number; finished: boolean };
 /** What an outbox line of any build says of its event. */
 const datedLineSchema = z.object({ seq: z.number().int(), at: z.number() });
 
+/**
+ * The state as `state.json` holds it, naming the task: a copy of the folder a
+ * person keeps under another name is then no task's (`madeTaskFolder`).
+ */
+const stateText = (task: string, state: PlacedTaskState) =>
+  `${JSON.stringify({ task, ...state })}\n`;
+
 const EMPTY_STATE: PlacedTaskState = { turn: 0, seq: 0, kept: 0, closed: false };
+
+/** The state a rewrite of the outbox carries as its first line (`OutboxWriter`). */
+const checkpointLineSchema = z.object({ state: taskStateSchema });
+
+/** Above zero when `a` was saved after `b`: in a later stay, or in one stay with more events or more of them kept. */
+const savedAfter = (a: PlacedTaskState, b: PlacedTaskState) =>
+  (a.stay ?? 0) - (b.stay ?? 0) || a.seq - b.seq || a.kept - b.kept;
 
 const orderLineSchema = z.object({ orderId: z.string(), answer: z.unknown() });
 
@@ -162,6 +177,13 @@ const PLACED_KEPT_PARTS: ReadonlySet<string> = new Set([
 
 /** One Secrets receipt as a task here keeps it: the route's closed receipt shape, so no value fits. */
 export type KeptSecretReceipt = z.infer<typeof placedSecretReceiptSchema>;
+
+// The library fact is a row of its own in `secret-receipts.json`: an older
+// build's strict schema skips a whole row for one unknown key, so inside the
+// receipt it would lose that build the receipt itself.
+const libraryHintSchema = placedSecretReceiptSchema
+  .pick({ request: true, libraryNotLoaded: true })
+  .required();
 
 /** Waits for a step's deletes, and fails as the first that refused, which the home reads. */
 async function deleted(deletes: Promise<unknown[]>[]): Promise<void> {
@@ -234,7 +256,7 @@ export class PlacedTasks {
     migrateConversations(dataDir);
   }
 
-  /** The task's folders, by the layout the home writes instructions with. */
+  /** The task's folders, by the layout the home names them with in the crewmate's messages. */
   folders(task: string) {
     return placedTaskFolders(this.tasksDir, this.checked(task), this.worktreesDir);
   }
@@ -269,6 +291,7 @@ export class PlacedTasks {
   /** Makes the task's folders, each 0700; a working copy is its own writer's to make. */
   ensure(task: string): ReturnType<PlacedTasks["folders"]> {
     const folders = this.folders(task);
+    this.refuseForeign(task);
     mkdirSync(this.tasksDir, { recursive: true, mode: 0o700 });
     for (const [name, dir] of Object.entries(folders)) {
       if (name === "work" && this.worktreesDir) continue;
@@ -316,15 +339,13 @@ export class PlacedTasks {
     return { file, complete: true };
   }
 
+  /** The tasks here by their folders; a folder of a person's own is none (docs/helper/task-folders.md). */
   list(): string[] {
-    try {
-      return readdirSync(this.tasksDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && placedTaskIdSchema.safeParse(entry.name).success)
-        .map((entry) => entry.name)
-        .sort();
-    } catch {
-      return [];
-    }
+    return (folderEntries(this.tasksDir) ?? [])
+      .filter((entry) => entry.isDirectory() && placedTaskIdSchema.safeParse(entry.name).success)
+      .map((entry) => entry.name)
+      .filter((task) => this.has(task))
+      .sort();
   }
 
   /** The tasks here whose conversation is not closed, sorted like `list`. */
@@ -332,8 +353,27 @@ export class PlacedTasks {
     return [...this.knownTasks().open].sort();
   }
 
+  /** Whether the task's own folder is here; a person's folder under its name is not. */
   has(task: string): boolean {
-    return existsSync(this.folders(task).root);
+    const { root } = this.folders(task);
+    // Until its first save is on disk, nothing in the folder may tell it is this run's.
+    return isTaskFolder(root) || (this.unsaved.has(task) && folderEntries(root) !== null);
+  }
+
+  private foreign(task: string): boolean {
+    const { root } = this.folders(task);
+    return existsSync(root) && !this.has(task);
+  }
+
+  /**
+   * Nothing is written in a person's folder under a task's name: what the
+   * app wrote there would make the folder read as its own at the next look.
+   */
+  private refuseForeign(task: string): void {
+    if (this.foreign(task))
+      throw new Error(
+        `Infinitary cannot tell that it made ${this.folders(task).root}, so it leaves that folder as it is.`,
+      );
   }
 
   /**
@@ -341,11 +381,14 @@ export class PlacedTasks {
    * and its outbox. Only for a task its home no longer records here, whose
    * conversation is closed for good and whose working copy is gone
    * (`SessionHost`, `inf:session:remove`). Throws the first refusal once
-   * everything else in the folder is gone, the task still on the list.
+   * everything else in the folder is gone, the task still on the list. A
+   * person's folder under the task's name stays as it is.
    */
   async remove(task: string): Promise<void> {
-    const refusals = await removeUnlocking(this.folders(task).root);
-    if (refusals.length > 0) throw refusals[0];
+    if (this.has(task)) {
+      const refusals = await removeTaskFolder(this.folders(task).root);
+      if (refusals.length > 0) throw refusals[0];
+    }
     this.unsaved.delete(task);
     this.outboxFiles.delete(task);
     this.known?.open.delete(task);
@@ -415,9 +458,10 @@ export class PlacedTasks {
     const root = this.folders(task).root;
     await removeStaging(this.folders(task).sessions);
     if (keep) {
-      const names = await leftoverNames(root, PLACED_KEPT_PARTS);
-      if (names.length === 0) return { removedFiles: [], bytes: 0, keptFiles: [], keptBytes: 0 };
-      return this.kept.keepLeftovers(task, root, names, keep);
+      const { names, ...stays } = await leftoverNames(root, PLACED_KEPT_PARTS);
+      if (names.length === 0)
+        return { removedFiles: [], bytes: 0, keptFiles: [], keptBytes: 0, ...stays };
+      return { ...(await this.kept.keepLeftovers(task, root, names, keep)), ...stays };
     }
     const deletes: Promise<unknown[]>[] = [];
     const result = await removeTaskLeftovers(root, this.trashDir, task, PLACED_KEPT_PARTS, (dir) =>
@@ -445,9 +489,13 @@ export class PlacedTasks {
    * a run killed between the two leaves a `state.json` older than its
    * outbox: every event past it is counted here, or the next run would end a
    * turn a second time, or give a prompt a turn number the home has had.
+   * After a power loss `state.json` can also be older than a trim of the
+   * outbox, or empty: the state the trim's rewrite carries is read then.
    */
   recovered(task: string): { state: PlacedTaskState; outbox: PlacedEventRecord[] } {
-    const saved = this.state(task);
+    const file = this.state(task);
+    const checkpoint = this.checkpoint(task);
+    const saved = checkpoint && savedAfter(checkpoint, file) > 0 ? checkpoint : file;
     const outbox = this.outbox(task, saved.kept);
     const state = { ...saved, seq: Math.max(saved.seq, saved.kept) };
     for (const { seq, event } of outbox) {
@@ -478,9 +526,10 @@ export class PlacedTasks {
    * now, as `SessionHost`'s, is saved so.
    */
   saveState(task: string, state: PlacedTaskState): void {
-    this.unsaved.set(task, state);
+    // Refuses a person's folder, before the save makes the folder count as this run's (`has`).
     const file = this.outboxFile(task);
-    this.outboxes.state(file, join(dirname(file), "state.json"), `${JSON.stringify(state)}\n`);
+    this.unsaved.set(task, state);
+    this.outboxes.state(file, join(dirname(file), "state.json"), stateText(task, state));
     this.know(task, state);
   }
 
@@ -488,7 +537,7 @@ export class PlacedTasks {
   writeState(task: string, state: PlacedTaskState): void {
     const root = this.root(task);
     const temporary = join(root, "state.json.next");
-    writeFileSync(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    writeFileSync(temporary, stateText(task, state), { mode: 0o600 });
     renameSync(temporary, join(root, "state.json"));
     this.know(task, state);
   }
@@ -498,6 +547,16 @@ export class PlacedTasks {
     if (!this.known) return;
     (state.closed ? this.known.open : this.known.closed).delete(task);
     (state.closed ? this.known.closed : this.known.open).add(task);
+  }
+
+  /** The state the outbox's newest rewrite carries, if one did. */
+  private checkpoint(task: string): PlacedTaskState | undefined {
+    return this.log(task, "outbox.jsonl")
+      .read((value) => {
+        const line = checkpointLineSchema.safeParse(value);
+        return line.success ? line.data.state : undefined;
+      })
+      .at(-1);
   }
 
   /**
@@ -617,7 +676,9 @@ export class PlacedTasks {
     return applied;
   }
 
+  /** Kept on disk only in the task's own folder: an order about a person's folder is answered each time. */
   applied(task: string, orderId: string, answer: unknown): void {
+    if (this.foreign(task)) return;
     this.root(task);
     this.log(task, "orders.jsonl").append([{ orderId, answer }]);
   }
@@ -729,6 +790,7 @@ export class PlacedTasks {
 
   private root(task: string): string {
     const { root } = this.folders(task);
+    this.refuseForeign(task);
     mkdirSync(root, { recursive: true, mode: 0o700 });
     this.made(task);
     return root;
@@ -850,9 +912,18 @@ export class PlacedTasks {
       return [];
     }
     if (!Array.isArray(raw)) return [];
+    const hinted = new Set(
+      raw.flatMap((row) => {
+        const hint = libraryHintSchema.safeParse(row);
+        return hint.success ? [hint.data.request] : [];
+      }),
+    );
     return raw.flatMap((row) => {
       const receipt = placedSecretReceiptSchema.safeParse(row);
-      return receipt.success ? [receipt.data] : [];
+      if (!receipt.success) return [];
+      return hinted.has(receipt.data.request)
+        ? [{ ...receipt.data, libraryNotLoaded: true as const }]
+        : [receipt.data];
     });
   }
 
@@ -861,7 +932,12 @@ export class PlacedTasks {
     const { root } = this.folders(task);
     if (!existsSync(root)) return;
     const file = join(root, "secret-receipts.json");
-    const rows = receipts.map((receipt) => placedSecretReceiptSchema.parse(receipt));
+    const rows = receipts.flatMap((kept) => {
+      const { libraryNotLoaded, ...receipt } = placedSecretReceiptSchema.parse(kept);
+      return libraryNotLoaded
+        ? [receipt, { request: receipt.request, libraryNotLoaded }]
+        : [receipt];
+    });
     const temporary = `${file}.next`;
     writeFileSync(temporary, `${JSON.stringify(rows)}\n`, { mode: 0o600 });
     renameSync(temporary, file);

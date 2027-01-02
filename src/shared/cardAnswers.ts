@@ -18,6 +18,49 @@ export const CARD_MAX_ANSWER_VALUES = 256;
 /** A question's name, as a control's `name` or `inf.stage` gives it. */
 export const CARD_ANSWER_NAME_MAX = 200;
 /**
+ * What a draft's entry for an opened text starts with, before the text's own
+ * `data-inf-fold` mark. The bridge writes it into its readings beside the
+ * questions, so a text the captain opened is open again in the card's next
+ * version on every screen. `changed` says it is open and it never holds a
+ * value, so no screen counts it as a pick; the core drops it from a press or
+ * a reply (`questionAnswers`).
+ */
+export const OPENED_TEXT_ANSWER = "inf-opened:";
+/**
+ * A reading's one entry for the question the captain last used in that
+ * window, so a step from the keyboard goes on from it in the card's next
+ * version. The question is named by its one label, never a value, which every
+ * screen would count as a pick, and never as changed, which would send it to
+ * the captain's other windows with the shared draft; it is dropped wherever
+ * an opened text is.
+ */
+export const LAST_QUESTION_ANSWER = "inf-last-question";
+/**
+ * The draft's entries for words a card has no field for (docs/card-authoring.md,
+ * "Words a revision has no field for"). All four sit under the opened texts'
+ * prefix, so every released home, window and phone already drops them from a
+ * press or a reply (`questionAnswers`), and hold their words in `labels`,
+ * never `values`, so no screen counts one as a pick.
+ *
+ * Words the card shows as kept, named by a hash of the words, so the same
+ * ones kept in two windows are one entry.
+ */
+export const KEPT_WORDS_ANSWER = `${OPENED_TEXT_ANSWER}inf-words:`;
+/**
+ * Words the answers cannot carry while they are typed: `#` and its place for a
+ * field with no name, `?` and its question for a Something else field that is
+ * not picked or is past its limit. The next version keeps those it has no
+ * field for.
+ */
+export const TYPED_WORDS_ANSWER = `${OPENED_TEXT_ANSWER}inf-typed:`;
+/**
+ * Before a question's name: its answer was typed in a text field, which a
+ * value the page set, such as a hidden field's, never was.
+ */
+export const TYPED_QUESTION_ANSWER = `${OPENED_TEXT_ANSWER}inf-text:`;
+/** Before a question's name: the words of it a reply already took (`CardDrafts.replied`). */
+export const SENT_WORDS_ANSWER = `${OPENED_TEXT_ANSWER}inf-sent:`;
+/**
  * One value or one label of an answer. The frame's reading is the shell's
  * draft and is bounded per value; what a footer click may SEND is
  * CARD_ANSWERS_MAX_BYTES on the whole set.
@@ -101,6 +144,29 @@ export const cardAnswerSchema = z.strictObject({
 });
 export type CardAnswer = z.infer<typeof cardAnswerSchema>;
 export const cardAnswersSchema = z.array(cardAnswerSchema).max(CARD_MAX_ANSWERS);
+
+/**
+ * Whether an entry answers one of the body's questions, rather than keeping
+ * where the captain is in it (`OPENED_TEXT_ANSWER`, `LAST_QUESTION_ANSWER`).
+ */
+export const answersQuestion = ({ name }: Pick<CardAnswer, "name">): boolean =>
+  name !== LAST_QUESTION_ANSWER && !name.startsWith(OPENED_TEXT_ANSWER);
+
+/** The answers to the body's questions alone. */
+export function questionAnswers(answers: readonly CardAnswer[]): CardAnswer[] {
+  return answers.filter(answersQuestion);
+}
+
+/** The answers with each changed one in its place, by name, and any new one after them. */
+export function answersWith(
+  answers: readonly CardAnswer[],
+  changed: readonly CardAnswer[],
+): CardAnswer[] {
+  const byName = new Map(changed.map((answer) => [answer.name, answer]));
+  const kept = answers.map((answer) => byName.get(answer.name) ?? answer);
+  const known = new Set(kept.map((answer) => answer.name));
+  return [...kept, ...changed.filter((answer) => !known.has(answer.name))];
+}
 
 /**
  * The answers with the card's field's words joined as one more answer, the
@@ -237,9 +303,10 @@ export type CardQuestionsGap = z.infer<typeof cardQuestionsGapSchema>;
  * What the shell says about a click beside it (`inf:cards:act`, `close` and
  * `reply`): the gesture's own id, minted when the captain clicked, and the
  * lifecycle and offer of the card it had mounted at that moment - read then,
- * never looked up again after an await. The core normally only records it
- * (docs/card-evidence.md); a durable action's confirmation or a merge with
- * declared requirements refuses a stale, remounted or unreadable offer.
+ * never looked up again after an await. The core refuses a choice or a note's
+ * button pressed on another lifecycle than the one standing now, and records
+ * the rest (docs/card-evidence.md); a durable action's confirmation or a merge
+ * with declared requirements also refuses a stale, remounted or unreadable offer.
  * `reading` says where the
  * footer's answers came from: the mounted frame's fresh reading, the shell's
  * last draft when the frame could not answer, or no form at all.

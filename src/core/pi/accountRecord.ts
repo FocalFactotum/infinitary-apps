@@ -1,6 +1,12 @@
 import type { CredentialKind } from "@shared/accounts";
-import { CUT_OFF_CLASSES, type CutOffClass } from "@shared/authFailure";
-import type { AccountBudget } from "@shared/budget";
+import {
+  CREDITS_REFUSED_STATES,
+  type CreditsRefusedState,
+  CUT_OFF_CLASSES,
+  type CutOffClass,
+} from "@shared/authFailure";
+import { type AccountBudget, accountBudgetSchema } from "@shared/budget";
+import { type GatewayRefusal, gatewayRefusalSchema } from "@shared/claudeAccess";
 import type { CredentialStamp } from "../accounts/credentialHealth";
 import type { ModelHold } from "./modelHolds";
 
@@ -21,6 +27,8 @@ export type AccountRecord = {
   /**
    * The login its store last named (`CredentialStamp.login`), for a backend
    * that can say: a different one later is a changed login (`onLoginChange`).
+   * Never a plain id: a Claude login's digest, or a Codex account's hash
+   * (`codexLoginHash`). A join compares it to fold two rows for one account.
    */
   login?: string;
   /**
@@ -36,6 +44,13 @@ export type AccountRecord = {
    * row written before it existed.
    */
   keepGoingOnCredits?: boolean;
+  /**
+   * The provider served a paid request past the spent allowance while the
+   * account keeps going on credits (`noteServedOnCredits`): the only word on
+   * credits from a provider whose reading never names them. Kept across a
+   * restart so the feed says once that credits are being spent. Absent is no.
+   */
+  servedOnCredits?: boolean;
   /**
    * Use saved resets on their own (docs/quota.md "Saved resets on their
    * own"): with work waiting on the account's spent Codex allowance,
@@ -87,6 +102,18 @@ export type AccountRecord = {
   budget?: AccountBudget;
 };
 
+/** The vault's saved rows, as each owner of a part of one reads and writes them; the vault alone holds the registry. */
+export type AccountRows = {
+  /** The row itself, never a copy, so a change to it is what `save` writes; a provider this build does not run included. */
+  row(accountId: string): AccountRecord | undefined;
+  /** `row`, throwing on an unknown account. */
+  requireRow(accountId: string): AccountRecord;
+  /** A copy of a row this build runs (`AccountVault.get`). */
+  get(accountId: string): AccountRecord | undefined;
+  save(): void;
+  now(): number;
+};
+
 /** A saved allowance wait (`AccountRecord.quotaWait`). */
 export type QuotaWait = { until: number; login?: string };
 
@@ -101,6 +128,11 @@ export type QuotaWait = { until: number; login?: string };
  *   sign-in; a dead login cannot renew itself), names another login, or the
  *   provider accepts that same login again (`noteAccepted`: a good allowance
  *   reading, a turn that succeeded, or the row's Sign in);
+ *   With `gateway`, the address may have refused what Anthropic accepts, so
+ *   a good allowance reading only marks it `accepted`; it then ends on a
+ *   turn that succeeded, the row's Try again, or another login or address,
+ *   and once Anthropic refuses the sign-in itself it is a plain
+ *   `signed_out` (`noteRejected`);
  * - `refused` when the store names another login, the client's version
  *   changes, or the captain says "Try Claude again" (`tryAgain`). A live
  *   credential renews itself routinely, so a rewrite alone is not a changed
@@ -117,6 +149,14 @@ export type AccountCutOff = {
   resetsAt?: number;
   /** The refusal asked for usage credits (`refused` only, `CutOff.credits`). */
   credits?: true;
+  /** What the refusal said of the credits past the allowance (`no_headroom` only, `CutOff.creditsState`). */
+  creditsState?: CreditsRefusedState;
+  /** The address the refusal came back from (`signed_out` only, `CutOff.gateway`). */
+  gateway?: GatewayRefusal;
+  /** The spending budget whose spend set the hold (`no_headroom` only, `CutOff.budget`). */
+  budget?: AccountBudget;
+  /** The limit is one set at the provider on the key itself (`no_headroom` only, `CutOff.spendingLimit`). */
+  spendingLimit?: true;
   /**
    * The lowest percent left the sensor read since a spent allowance was
    * observed (`noteCutOff`, then `noteReading`): a later reading that shows
@@ -157,13 +197,21 @@ export function withReadableCutOff(account: AccountRecord): AccountRecord {
     (cutOff.resetsAt === undefined || typeof cutOff.resetsAt === "number") &&
     (cutOff.leftPercent === undefined || typeof cutOff.leftPercent === "number") &&
     (cutOff.credits === undefined || cutOff.credits === true) &&
+    (cutOff.spendingLimit === undefined || cutOff.spendingLimit === true) &&
+    (cutOff.creditsState === undefined || CREDITS_REFUSED_STATES.includes(cutOff.creditsState)) &&
+    (cutOff.budget === undefined || accountBudgetSchema.safeParse(cutOff.budget).success) &&
     cutOff.stamp !== null &&
     typeof cutOff.stamp === "object";
   if (!known) return rest;
   const stamp: CredentialStamp = {};
-  for (const part of ["login", "written", "client"] as const) {
+  for (const part of ["login", "written", "client", "route"] as const) {
     const value = cutOff.stamp[part];
     if (typeof value === "string") stamp[part] = value;
   }
-  return { ...rest, cutOff: { ...cutOff, stamp } };
+  const { gateway, ...plain } = cutOff;
+  const named = gatewayRefusalSchema.safeParse(gateway);
+  return {
+    ...rest,
+    cutOff: { ...plain, ...(named.success ? { gateway: named.data } : {}), stamp },
+  };
 }

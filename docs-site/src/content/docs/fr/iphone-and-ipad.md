@@ -61,8 +61,12 @@ La barre du haut comporte **Accueil**, **Tâches** et **Activité**.
 
 - **Accueil** affiche vos cartes, une à la fois ; balayez pour passer à la suivante.
   Répondez à une carte sur le téléphone comme sur votre ordinateur.
+  Après un toucher qui ferme une carte, **Annuler** attend ici aussi 4 secondes, et quitter l’app envoie aussitôt votre choix ; voir [Annuler un choix](/fr/cards-and-decisions/#taking-back-a-choice).
+  **Critiquer**, **Conseiller** et **Revoir minutieusement** y ont aussi leur petite flèche : touchez-la, ou maintenez le bouton appuyé, pour choisir le modèle.
+  Quand une carte vous demande de vous connecter dans le navigateur d’une tâche, vous pouvez aussi le faire sur le téléphone ; voir [Depuis votre téléphone ou votre tablette](/fr/the-crews-browser/#from-your-phone-or-tablet).
 - **Tâches** liste vos tâches dans les mêmes groupes que votre ordinateur, comme **En attente de vous**, **En cours** et **En attente**.
   Touchez une tâche pour ouvrir sa carte ou sa fiche, où vous pouvez la démarrer ou la poursuivre.
+  En haut, **Vos demandes** liste chacun de vos messages qui a lancé du travail, le plus récent d’abord, avec ses tâches en dessous ; touchez une tâche pour ouvrir sa fiche, ou la ligne des tâches terminées pour les voir.
 - **Activité** montre ce qui s’est passé, le plus récent en bas.
 
 Quand vos panneaux sont activés, un quatrième onglet, **Panneaux**, les affiche les uns sous les autres.
@@ -91,7 +95,7 @@ Il est désactivé par défaut et enregistré uniquement sur cet iPhone ou cet i
 - Balayez dans l’autre sens pour mettre une note de côté, appuyer sur l’unique autre bouton de la carte ou ouvrir un menu au-dessus des flèches lorsque la carte comporte plusieurs autres boutons ou un choix rouge.
 - Un balayage seul n’appuie jamais sur un choix rouge, un choix traité sur votre ordinateur, une action de Secrets ou un choix par défaut dont une question obligatoire reste sans réponse.
 - Un marque-page glisse de derrière la carte et indique le choix avant que vous relâchiez ; quand un balayage ne peut pas décider, la raison s’affiche en haut de l’écran à la place des onglets.
-- **Annuler** retient une réponse balayée sur votre téléphone pendant 4 secondes avant de l’envoyer.
+- **Annuler** retient une réponse balayée sur votre téléphone pendant 4 secondes avant de l’envoyer, comme une réponse touchée.
 
 Lorsque **Balayer pour décider** est activé, utilisez les flèches sous la carte ou le menu du compteur pour passer d’une carte à l’autre sans y répondre.
 
@@ -114,7 +118,7 @@ Ils se rangent sous la carte d’où ils viennent, la plus récente d’abord ; 
 ## Où est passé le temps d’une tâche {#where-a-tasks-time-went}
 
 Dans la fiche d’une tâche, **Chronologie** suit **Infos** et montre où est passé le temps de la tâche, de sa création à sa clôture, ou jusqu’à maintenant.
-Chaque couloir (Au travail, Vérifications, Revue, En attente de vous, En file d’attente, Fusion et Rien d’enregistré) montre ses périodes sur une même horloge avec son total ; touchez un couloir pour lister ses périodes.
+Chaque couloir (Au travail, Vérifications, Revue, En attente de vous, En attente d’autres travaux, En attente de Démarrer, En file d’attente, Fusion et Rien d’enregistré) montre ses périodes sur une même horloge avec son total ; touchez un couloir pour lister ses périodes. Les attentes avant le démarrage disent pourquoi la tâche n’avait pas commencé : elle avait d’abord besoin d’autres travaux, personne n’avait encore demandé son démarrage, ou elle attendait son tour.
 
 ## Le thème propre à votre téléphone {#your-phones-own-theme}
 
@@ -129,6 +133,7 @@ Avec plusieurs ordinateurs, **Les vôtres** montre les thèmes de chacun, et cel
 
 Réglages → Apparence → **Grouper l’animation de l’équipage** sur votre iPhone ou iPad lui est propre.
 Choisissez **Par ordinateur**, **Par projet** ou **Sans groupes**, qui place tous les équipiers autour de votre second.
+**Par ordinateur** donne aussi à l’équipage dans les sandbox cloud un groupe par fournisseur, comme **E2B**.
 Votre ordinateur et vos autres appareils gardent leur propre choix, et un équipier sur un ordinateur hors de portée reste avec cet ordinateur.
 Il part du choix de votre ordinateur.
 
@@ -194,8 +199,17 @@ Aucune action ne répond à une carte ni ne change votre travail.
 ## Les réglages sur le téléphone {#settings-on-the-phone}
 
 Les Réglages du téléphone ont deux côtés, à choisir en haut.
-**Second** contient les réglages de votre ordinateur : sa ligne, puis **Projets**, **Intelligence**, **Procédures**, **Utilisation**, **Automatisation** et **Intégrations**, avec les mots de votre ordinateur.
+**Second** contient les réglages de votre ordinateur : sa ligne, puis **Projets**, **Intelligence**, **Procédures**, **Utilisation**, **Automatisation**, **Intégrations** et **Communauté**, avec les mots de votre ordinateur.
 La page de votre ordinateur dit aussi ce que ce téléphone peut y faire, affiche Infinitary sur cet ordinateur et contient **Tailscale dans cette app**.
+Sous **Intelligence**, touchez un compte pour vous y reconnecter, le renommer, le mettre en pause ou le déconnecter, ou touchez **Connecter un autre abonnement**.
+Votre ordinateur termine chaque connexion et la garde ; votre téléphone ne garde rien.
+Votre téléphone demande Face ID, votre empreinte ou votre code avant de connecter, de renouveler ou de déconnecter un abonnement ; définissez-y donc d’abord un code.
+Quand votre second n’a pas encore d’abonnement, l’accueil du téléphone commence par **Connectez un abonnement pour commencer**.
+**Communauté** a trois volets : **Rechercher** trouve les procédures et panneaux que les gens partagent, **Ajoutés** met à jour ou retire ceux que vous avez ajoutés, et **De moi** partage ce que vous avez créé ou le retire.
+Sous **De moi**, un élément partagé dit quelle copie a changé depuis votre dernier partage : la vôtre, celle sur GitHub ou les deux.
+**Ce qui a changé** le raconte avec des mots, et **Intégrer** ou **Réunir les deux** lance un équipier qui vous demande votre accord sur une carte avant que votre copie change.
+Sous **Rechercher**, touchez un élément pour ouvrir sa page : ce qu’il contient, l’image d’un panneau, ses versions et **Signaler**.
+Ajouter, partager et retirer du partage vous demandent d’abord votre accord sur une carte, la même que sur votre ordinateur.
 **Ce téléphone** (**Cet iPad** sur un iPad) contient ceux de l’appareil lui-même : **Notifications**, **Apparence**, **Approbations des secrets** et **À propos**, avec la version de l’app et notre politique de confidentialité.
 Une fois votre téléphone associé à un ordinateur, les textes du téléphone nomment cet ordinateur, comme dans « Studio Mac mini est hors de portée », au lieu de dire « votre ordinateur ».
 Quand votre ordinateur a une mise à jour prête, le téléphone peut la lancer, après vous avoir demandé d’abord.

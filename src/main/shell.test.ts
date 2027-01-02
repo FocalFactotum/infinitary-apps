@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,8 @@ import { CONTRACT_CHANGES } from "@core/connection/contractChanges";
 import { claimLink } from "@core/devices/dial";
 import { FirstMates, OWN } from "@core/devices/firstMates";
 import { JoinedHome } from "@core/devices/joinedHome";
+import type { CoreDispatch } from "@core/dispatcher";
+import { SaveUnconfirmed } from "@core/dispatcher/onceOnDisk";
 import { lockFolder } from "@core/helper/lock";
 import type { HomeHandOver } from "@core/homeMove/outgoing";
 import { CardNotifier } from "@core/notifications";
@@ -24,6 +26,8 @@ import type { PersonalExtensionView } from "@shared/personal/manifest";
 import { DEFAULT_SHELL_PREFERENCES, type ShellPreferences } from "@shared/preferences";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { claimedPort } from "../../tests/helpers/claimedPort";
+import { home } from "../../tests/helpers/connectionHome";
+import { withDockerStandIn } from "../../tests/helpers/dockerStandIn";
 import {
   answerInOwnWords,
   CAPTAIN,
@@ -60,6 +64,28 @@ const settingsAsks = (asked: readonly string[]) =>
   );
 
 describe("the app as a view of another Mac", () => {
+  // INF-19703's review: a change made while the disk refuses reached the window as a refusal,
+  // so a sent message went back in the box.
+  it("answers a change the other Mac's disk did not confirm as made, and tells its window", async () => {
+    const pro = await home({
+      dispatch: (async (channel) => {
+        if (channel === "inf:converse")
+          throw new SaveUnconfirmed({ text: "" }, new Error("EIO: i/o error, fsync"));
+        throw new Error(`Rejected ${channel}: malformed request`);
+      }) as CoreDispatch,
+    });
+    const air = shell();
+    await air.shell.start();
+    await expect(air.shell.join(pro.link())).resolves.toEqual({ ok: true });
+    await air.until(() => air.view().contact === "in-reach");
+    expect(await air.shell.dispatch("inf:converse", ["Keep Friday free."])).toEqual({ text: "" });
+    const told = () => air.pushes.filter((push) => push.channel === "inf:save:unconfirmed").length;
+    expect(told()).toBe(1);
+    // A card's press answers before the work it starts is saved, so the other Mac pushes that work's.
+    pro.events.emit("inf:save:unconfirmed", {});
+    await air.until(() => told() === 2);
+  });
+
   it("joins with a pasted link: stops its own Firstmate and asks the other Mac instead", async () => {
     const pro = await otherMac();
     const air = shell();
@@ -341,6 +367,165 @@ describe("the app as a view of another Mac", () => {
     );
     expect(air.joined.read()?.grant.deviceId).toBe(grant.deviceId);
     expect(air.joined.homeNumber()).toBe(2);
+  });
+
+  // INF-18976's plan, "Close ... destroys only its own container", and its review: the tasks of a
+  // first mate that stepped down close elsewhere, so nothing else would ever end these.
+  it("ends the containers of the tasks it held when it steps down, and no other's", async () => {
+    const pro = await otherMac();
+    const grant = await claimLink(await pro.link(), { kind: "view", name: "MacBook Air" });
+    const userData = scratchDir("infinitary-shell-home-");
+    writeFileSync(join(userData, "firstmate.db"), "the record");
+    await withDockerStandIn(async (docker) => {
+      await docker.open(userData, "t1-aaaa1111");
+      const other = await docker.open(scratchDir("infinitary-other-"), "t1-bbbb2222");
+      const air = shell();
+      (air.own.core.paths as { userData?: string }).userData = userData;
+      air.startCore.mockImplementation((async (hooks?: {
+        onHomeMoved?: (handOver: HomeHandOver | null) => void;
+      }) => {
+        const steppedDown = { from: "Mac Studio", at: 2, since: 1, lines: [] };
+        const name = "Mac Studio";
+        hooks?.onHomeMoved?.({ move: "took-over-1", grant, homeNumber: 2, name, steppedDown });
+        return air.own.core;
+      }) as unknown as () => Promise<typeof air.own.core>);
+      await air.shell.start();
+      await air.until(() => air.relaunch.mock.calls.length === 1);
+      expect(docker.held()).toEqual([other]);
+    });
+  });
+
+  // The home that took over set these aside, since their commands were written for this computer
+  // (docs/leftover-programs.md, "A takeover"): this computer's own work runs them.
+  it("takes each task's stops from the record it sets aside into its own work when it steps down", async () => {
+    const pro = await otherMac();
+    const grant = await claimLink(await pro.link(), { kind: "view", name: "MacBook Air" });
+    const userData = scratchDir("infinitary-shell-home-");
+    writeFileSync(join(userData, "firstmate.db"), "the record");
+    const stopsFile = `${JSON.stringify({ next: 2, stops: [{ id: "s1", label: "the dev server", command: "kill 4242", at: 1 }] })}\n`;
+    mkdirSync(join(userData, "crewmates", "t1"), { recursive: true });
+    writeFileSync(join(userData, "crewmates", "t1", "stops.json"), stopsFile);
+    const dataDir = join(scratchDir("infinitary-shell-work-"), "work");
+    const air = shell(undefined, { dataDir, background: async () => "none" as const });
+    (air.own.core.paths as { userData?: string }).userData = userData;
+    air.startCore.mockImplementation((async (hooks?: {
+      onHomeMoved?: (handOver: HomeHandOver | null) => void;
+    }) => {
+      const steppedDown = { from: "Mac Studio", at: 2, since: 1, lines: [] };
+      const name = "Mac Studio";
+      hooks?.onHomeMoved?.({ move: "took-over-1", grant, homeNumber: 2, name, steppedDown });
+      return air.own.core;
+    }) as unknown as () => Promise<typeof air.own.core>);
+    await air.shell.start();
+    await air.until(() => air.relaunch.mock.calls.length === 1);
+    expect(readFileSync(join(dataDir, "tasks", "t1", "stops.json"), "utf8")).toBe(stopsFile);
+    expect(
+      existsSync(join(userData, "moved-away", "took-over-1", "crewmates", "t1", "stops.json")),
+    ).toBe(false);
+  });
+
+  // INF-24173, from outside issue 2774: the old computer's record "is closed before it is set
+  // aside, the step is tried again, and the person is told if it still fails".
+  describe("a moved first mate's record that will not go aside", () => {
+    /** A computer whose first mate moves away as it starts, over a record this test holds in place. */
+    async function movesAway(more: Parameters<typeof shell>[2] = {}) {
+      const pro = await otherMac();
+      // The home it moved to: a lower number is a home left behind, whose welcome the link refuses.
+      pro.pairing.raiseHomeNumber(2);
+      const grant = await claimLink(await pro.link(), { kind: "view", name: "MacBook Air" });
+      const userData = scratchDir("infinitary-shell-home-");
+      const db = join(userData, "firstmate.db");
+      writeFileSync(db, "the record");
+      const stops = `${JSON.stringify({ next: 2, stops: [{ id: "s1", label: "the dev server", command: "kill 4242", at: 1 }] })}\n`;
+      mkdirSync(join(userData, "crewmates", "t1"), { recursive: true });
+      writeFileSync(join(userData, "crewmates", "t1", "stops.json"), stops);
+      const dataDir = join(userData, "work");
+      // A file where the set-aside puts its folder: no system makes a folder there.
+      const block = join(userData, "moved-away");
+      writeFileSync(block, "in the way");
+      const work = { dataDir, background: async () => "none" as const };
+      const joinedDir = join(userData, "joined");
+      const options = { dataDir: userData, recordTries: { everyMs: 5, limitMs: 20 }, ...more };
+      const air = shell(joinedDir, work, options);
+      (air.own.core.paths as { userData?: string }).userData = userData;
+      air.startCore.mockImplementation((async (hooks?: {
+        onHomeMoved?: (handOver: HomeHandOver | null) => void;
+      }) => {
+        hooks?.onHomeMoved?.({ move: "moved-1", grant, homeNumber: 2, name: "Mac Studio" });
+        return air.own.core;
+      }) as unknown as () => Promise<typeof air.own.core>);
+      const letGo = () => rmSync(block);
+      return { air, pro, db, stops, dataDir, joinedDir, work, options, letGo, userData };
+    }
+
+    it("closes the record before each try, once the first mate stopped, and goes on when a try works", async () => {
+      const at = await movesAway({ recordTries: { everyMs: 5, limitMs: 60_000 } });
+      at.air.own.closeRecord.mockImplementation(() => {
+        expect(at.air.own.dispose).toHaveBeenCalledTimes(1);
+        if (at.air.own.closeRecord.mock.calls.length === 3) at.letGo();
+      });
+      await at.air.shell.start();
+      await at.air.until(() => at.air.relaunch.mock.calls.length === 1);
+      expect(at.air.own.closeRecord).toHaveBeenCalledTimes(3);
+      expect(existsSync(at.db)).toBe(false);
+      expect(readFileSync(join(at.userData, "moved-away", "moved-1", "firstmate.db"), "utf8")).toBe(
+        "the record",
+      );
+    });
+
+    it("opens as a window of the new home after a quit during the tries", async () => {
+      const at = await movesAway({ recordTries: { everyMs: 5, limitMs: 60_000 } });
+      await at.air.shell.start();
+      await at.air.until(() => at.air.own.closeRecord.mock.calls.length > 1);
+      expect(at.air.relaunch).not.toHaveBeenCalled();
+
+      const window = shell(at.joinedDir, at.work, at.options);
+      await window.shell.start();
+      expect(window.view().name).toBe("Mac Studio");
+      expect(window.startCore).not.toHaveBeenCalled();
+      expect(window.joined.homeNumber()).toBe(2);
+      at.letGo();
+      await at.air.until(() => at.air.relaunch.mock.calls.length === 1);
+    });
+
+    it("still follows the new home and keeps the task's stops, then says what is held until Try again works", async () => {
+      const at = await movesAway();
+      await at.air.shell.start();
+      await at.air.until(() => at.air.relaunch.mock.calls.length === 1);
+      expect(readFileSync(at.db, "utf8")).toBe("the record");
+      expect(at.air.joined.homeNumber()).toBe(2);
+      expect(readFileSync(join(at.dataDir, "tasks", "t1", "stops.json"), "utf8")).toBe(at.stops);
+
+      const window = shell(at.joinedDir, at.work, at.options);
+      await window.shell.start();
+      await window.until(() => window.view().recordLeft !== undefined);
+      expect(window.view().recordLeft?.path.startsWith(at.userData)).toBe(true);
+      expect(window.startCore).not.toHaveBeenCalled();
+      await window.shell.setRecordAside();
+      expect(window.view().recordLeft).toBeDefined();
+
+      // The window replaces all it holds with each push, so one about the link keeps the notice.
+      const said = () =>
+        window.pushes.filter((push) => push.channel === "inf:devices:this-mac").at(-1)?.payload;
+      await window.until(() => window.view().contact === "in-reach");
+      await at.pro.quit();
+      await window.until(() => (said() as { contact?: string }).contact === "closed");
+      expect(said()).toMatchObject({ recordLeft: window.view().recordLeft });
+
+      at.letGo();
+      await window.shell.setRecordAside();
+      expect(window.view().recordLeft).toBeUndefined();
+      expect(window.pushes.at(-1)).toMatchObject({ channel: "inf:devices:this-mac" });
+      expect(existsSync(at.db)).toBe(false);
+    });
+
+    it("ends a run with no window naming what is held", async () => {
+      const endRun = vi.fn();
+      const at = await movesAway({ headless: true, endRun });
+      await at.air.shell.start();
+      await at.air.until(() => endRun.mock.calls.length === 1);
+      expect(endRun).toHaveBeenCalledWith("moved", expect.stringContaining(at.userData));
+    });
   });
 
   it("refuses a change at once while the other Mac is out of reach, and says as of when", async () => {

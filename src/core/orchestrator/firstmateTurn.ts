@@ -1,9 +1,12 @@
 import type { AttachmentRef } from "@shared/attachments";
 import { type CutOff, isAuthFailureMessage } from "@shared/authFailure";
+import type { ReplyRefused } from "@shared/customReplyRules";
 import type { TurnFailureReason } from "@shared/diagnostics";
-import { commandWaitedOn, isRunawayProviderError } from "@shared/plainProblem";
+import { said, saidLine } from "@shared/i18n/said";
+import { commandWaitedOn, isRunawayProviderError, type TypedFailure } from "@shared/plainProblem";
 import type { CaptainInputPlace } from "../devices/captainPlaces";
-import type { TurnOrigin } from "./askCapture";
+import type { AskSource, TurnOrigin } from "./askCapture";
+import type { InterruptedRun } from "./firstmateInterrupt";
 import type { ReplyFacts } from "./replyLine";
 import type { TagSuggestionFacts } from "./tagSuggestionNote";
 import type { HeldRead } from "./turnSources";
@@ -22,8 +25,14 @@ export type FirstmateTurn = {
    */
   failed: boolean;
   contextOverflow: boolean;
+  /** Beside `contextOverflow`: the provider refused to summarize the conversation. */
+  summaryRefused?: true;
+  /** The app itself refused the custom connection's reply, or the conversation holding one, by this rule. */
+  replyRefused?: ReplyRefused;
   /** The running turn's failure text, for the ask it files. */
   error?: string;
+  /** The service's own reason beside `error` (`turn_failed`'s `serverReason`). */
+  serverReason?: string;
   /** The coarse kind of this turn's first failure, for Diagnostics; never its text. */
   failureKind?: TurnFailureReason;
   /** The closing assistant text of the running turn: its reply line, a card-thread answer, a fallback question's answer. */
@@ -51,15 +60,24 @@ export type FirstmateTurn = {
    * an idle runTurn so closing prose can land in that card's thread.
    */
   aboutCardId?: string;
+  /** The one card that asks the captain to confirm every rule this turn cites, named when the first is saved. */
+  directionsCard?: string;
   /** The tools the running turn called, for the digest. */
   tools: string[];
   cutOff?: CutOff;
-  /** The provider refused the request, in the words the stuck count compares (`turnRefusalWords`), and how many in a row that makes. `ofConversation`: the model's typed refusal, which says nothing of its account. */
-  refusal?: { words: string; inARow: number; ofConversation: boolean };
+  /**
+   * The turn was refused, in the words the stuck count compares
+   * (`turnRefusalWords`), how many in a row that makes and how many stop the
+   * lane (`refusalsToStop`). `ofConversation`: the model's typed refusal, or
+   * the app's own of the conversation, which says nothing of its account.
+   */
+  refusal?: { words: string; inARow: number; stopsAt: number; ofConversation: boolean };
   /** That cut-off paused the seat: the ladder's card speaks for it. */
   pausing: boolean;
   /** The captain's live words the running turn carries on no inbox row. */
   liveCaptain?: AcceptedSteer;
+  /** The captain interrupted the turn, and what it was doing then: it takes in and runs nothing more. */
+  interrupted?: InterruptedRun;
 };
 
 /** What each turn starts afresh: its card and live words were stamped before it. */
@@ -67,7 +85,10 @@ export function beginTurn(turn: FirstmateTurn): void {
   Object.assign(turn, {
     failed: false,
     contextOverflow: false,
+    summaryRefused: undefined,
+    replyRefused: undefined,
     error: undefined,
+    serverReason: undefined,
     failureKind: undefined,
     closingText: undefined,
     delivered: false,
@@ -75,10 +96,12 @@ export function beginTurn(turn: FirstmateTurn): void {
     pendingReads: [],
     sourcesRead: [],
     toldChoices: [],
+    directionsCard: undefined,
     tools: [],
     cutOff: undefined,
     refusal: undefined,
     pausing: false,
+    interrupted: undefined,
   } satisfies Partial<FirstmateTurn>);
   turn.read.clear();
 }
@@ -102,6 +125,59 @@ export function keptTurn(turn: FirstmateTurn, messages: readonly string[]): Late
   };
 }
 
+/** What a saved ask keeps of its turn (`savedAsks.ts`), as the record holds it. */
+export type SavedTurn = {
+  messages: readonly string[];
+  read: readonly string[];
+  sourcesRead: readonly HeldRead[];
+  toldChoices: readonly TurnOrigin[];
+  aboutCardId?: string;
+};
+
+export function savedTurn({ turn, messages }: LateTurn): SavedTurn {
+  return {
+    messages,
+    read: [...turn.read],
+    sourcesRead: turn.sourcesRead,
+    toldChoices: turn.toldChoices,
+    ...(turn.aboutCardId ? { aboutCardId: turn.aboutCardId } : {}),
+  };
+}
+
+/** The turn a saved ask runs in: what its own turn held, and nothing of a later one's. */
+export function restoredTurn(saved: SavedTurn): LateTurn {
+  return {
+    messages: saved.messages,
+    turn: {
+      failed: false,
+      contextOverflow: false,
+      delivered: false,
+      replyFacts: {},
+      pendingReads: [],
+      read: new Set(saved.read),
+      sourcesRead: [...saved.sourcesRead],
+      toldChoices: [...saved.toldChoices],
+      ...(saved.aboutCardId ? { aboutCardId: saved.aboutCardId } : {}),
+      tools: [],
+      pausing: false,
+    },
+  };
+}
+
+/**
+ * The source an ask was saved with, naming the origin its turn holds: an
+ * action's authority is its source's only when the turn read that very one.
+ */
+export function sourceIn(saved: SavedTurn, source: AskSource | undefined): AskSource | undefined {
+  if (!source?.origin) return source;
+  const wanted = JSON.stringify(source.origin);
+  const held = [...saved.sourcesRead.map((read) => read.turnOrigin), ...saved.toldChoices];
+  return {
+    ...source,
+    origin: held.find((origin) => JSON.stringify(origin) === wanted) ?? source.origin,
+  };
+}
+
 /** The captain's messages accepted as steers that the session has not marked read, each once. */
 export function unreadSteerAsks(
   steers: readonly { askId?: string }[],
@@ -119,13 +195,59 @@ export type TurnEnd =
       failure: {
         reason: TurnFailureReason;
         error: string | undefined;
+        serverReason: string | undefined;
         cutOff: CutOff | undefined;
         /** Absent when something else explains the failure, such as a cut-off or a full conversation. */
         refusal: FirstmateTurn["refusal"];
+        replyRefused: ReplyRefused | undefined;
+        summaryRefused: true | undefined;
         pausing: boolean;
         recoverContext: boolean;
       };
     };
+
+/** The typed facts a failed turn's line reads beside its words (`plainProblem`), the one that explains it first. */
+export function failureFacts(
+  end: TurnEnd,
+  access: TypedFailure["access"],
+): TypedFailure | undefined {
+  const { cutOff, replyRefused, summaryRefused } = end.failure ?? {};
+  if (cutOff) return { cutOff, ...(access ? { access } : {}) };
+  if (replyRefused) return { replyRefused };
+  return summaryRefused && { summaryRefused };
+}
+
+/**
+ * Whether the turn failed on its conversation, which every later turn in it
+ * would fail on too: it is over the model's context limit, its provider
+ * refused to summarize it, or a custom connection's rules refuse something
+ * it holds. Only a fresh conversation can carry the messages on.
+ */
+export function conversationSpent(
+  turn: Pick<FirstmateTurn, "contextOverflow" | "replyRefused">,
+): boolean {
+  return turn.contextOverflow || turn.replyRefused?.conversation === true;
+}
+
+/** Why a fresh conversation takes over a spent one: what the first mate is told, and the feed's line for one no limit ended. */
+export function spentConversationWords(
+  refused: ReplyRefused | undefined,
+  summaryRefused: true | undefined,
+) {
+  if (summaryRefused)
+    return {
+      // i18n-exempt: served to the first mate model, not shown to a person
+      told: "The provider refused to summarize the previous conversation, so it could not go on.",
+      line: saidLine(said("feedFirstMateConversationUnsummarized")),
+    };
+  // i18n-exempt: served to the first mate model, not shown to a person
+  if (!refused) return { told: "The previous conversation reached the model's context limit." };
+  return {
+    // i18n-exempt: served to the first mate model, not shown to a person
+    told: `The previous conversation held something its custom connection's rules refuse (${refused.rule}), so no more could be sent in it.`,
+    line: saidLine(said("feedFirstMateConversationUnsendable")),
+  };
+}
 
 export function endedTurn(
   turn: FirstmateTurn,
@@ -133,28 +255,41 @@ export function endedTurn(
   recoveryAttempted: boolean,
 ): TurnEnd {
   if (!threw && !turn.failed) return { kind: "clean" };
+  const recoverContext = conversationSpent(turn) && !recoveryAttempted && !threw;
   return {
     kind: threw ? "broke" : "failed",
     failure: {
-      reason: turn.failureKind ?? turnFailureReason(turn.error, turn.failed),
+      reason:
+        turn.failureKind ??
+        turnFailureReason(turn.error, turn.failed, turn.summaryRefused, turn.cutOff),
       error: turn.error,
+      serverReason: threw ? undefined : turn.serverReason,
       cutOff: turn.cutOff,
-      refusal: threw || turn.cutOff || turn.contextOverflow ? undefined : turn.refusal,
+      refusal:
+        threw || turn.cutOff || turn.contextOverflow || recoverContext ? undefined : turn.refusal,
+      replyRefused: threw ? undefined : turn.replyRefused,
+      summaryRefused: threw ? undefined : turn.summaryRefused,
       pausing: turn.cutOff !== undefined && turn.pausing,
-      recoverContext: turn.contextOverflow && !recoveryAttempted && !threw,
+      recoverContext,
     },
   };
 }
 
 /**
- * The coarse kind of a failed turn, for Diagnostics: a refused sign-in,
- * the provider's time limit, a provider-failed turn, or anything else that
- * threw. Only the kind leaves; the message never does.
+ * The coarse kind of a failed turn, for Diagnostics and the card it raises: a
+ * refused sign-in, the provider's time limit, a provider-failed turn, or
+ * anything else that threw. Only the kind leaves; the message never does. A
+ * refused summary is the provider's failure whatever its words say: the model
+ * answers on that sign-in.
  */
 export function turnFailureReason(
   error: string | undefined,
   providerFailed: boolean,
+  summaryRefused?: true,
+  cutOff?: CutOff,
 ): TurnFailureReason {
+  if (summaryRefused) return "provider";
+  if (cutOff?.class === "signed_out") return "sign_in";
   // Classified from the raw message: the model-labelled one moves a status
   // code out of the position the auth classifier reads.
   const message = error ?? "";

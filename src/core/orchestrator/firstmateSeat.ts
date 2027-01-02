@@ -1,17 +1,19 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { isAuthFailureMessage } from "@shared/authFailure";
+import { sameBudget } from "@shared/budget";
 import { CLAUDE_ACCESS_RENEW_WORDS, claudeAccessRefusedText } from "@shared/claudeAccess";
 import { isCustomApiProvider } from "@shared/customApi";
+import type { TurnFailed } from "@shared/events";
+import { FACT_GAP } from "@shared/factGap";
+import { FIRSTMATE_SESSION_ID } from "@shared/firstmateSession";
+import { gatewayWayText } from "@shared/gatewayRefusal";
 import * as m from "@shared/i18n/messages.generated";
 import { saidLine } from "@shared/i18n/said";
-import { FIRSTMATE_SESSION_ID } from "@shared/observe";
 import { commandWaitedOn, isRunawayProviderError } from "@shared/plainProblem";
 import { backendForProvider, catalogEntry } from "@shared/providers";
-import { clockTime, type QuotaSnapshotView } from "@shared/quota";
+import type { QuotaSnapshotView } from "@shared/quota";
 import { type SeatToolHeard, seatServing } from "../axi/seatCommands";
-import type { ServedSequences } from "../personal/sequencesSkill";
 import { FIRSTMATE_CONTRACT_VERSION, firstmatePromptSha } from "../pi/piResources";
 import { createPiSessionFactory } from "../pi/sessionFactory";
 import { removePastRefusals } from "../removePastRefusals";
@@ -22,7 +24,6 @@ import type {
   SessionFactories,
   SessionRenewal,
   SessionResume,
-  WritingModel,
 } from "../session/session";
 import { FIRSTMATE_RECIPIENT } from "../storage/inboxStore";
 import type { FirstmatePaused } from "../storage/settingsStore";
@@ -38,7 +39,8 @@ import {
   resolveModel,
 } from "./firstmateModelPick";
 import { FirstmateRefusals, type RefusedSeat } from "./firstmateRefusals";
-import type { buildFirstmateTools } from "./firstmateTools";
+import type { FirstmateSeatHost } from "./firstmateSeatHost";
+import { turnFailureReason } from "./firstmateTurn";
 import {
   creditsOfferSentence,
   FIRSTMATE_MOVE_BACK_CARD_ID,
@@ -53,8 +55,8 @@ import {
 import type { LocalOrchestratorSeat } from "./localOrchestrator";
 import type { SeatMoveReason, SeatMover, WakeSeat } from "./noticeWakes";
 import {
-  ALLOWANCE_CHECKING_WORDS,
-  allowanceCheckedWords,
+  allowanceCheckLine,
+  budgetSpentBody,
   type FirstmateThinkingLevel,
   firstmateContractStamp,
   type SeatBackend,
@@ -63,8 +65,11 @@ import {
   seatMovedSaid,
   seatPausedLine,
   seatSessionSpec,
+  spendingLimitBody,
+  takesAttempt,
 } from "./seat";
 import { digestFor, seatBackendOf, seatIdentity } from "./seatDigest";
+import { type Opening, SeatOpening } from "./seatOpening";
 import { SeatSummaryPoint } from "./seatSummaryPoint";
 
 /**
@@ -108,45 +113,17 @@ export function seatSiblingLine(to: string, why: string): string {
  * never runs a turn: the agent does, and lends it what it needs
  * (`FirstmateSeatHost`).
  */
-
-export type FirstmateSeatHost = {
-  now(): number;
-  /** A turn is running: a change waits for its idle boundary. */
-  running(): boolean;
-  /** The tools, paging each answer inside what the seat's client takes whole. */
-  tools(
-    answerWhole: number | undefined,
-    writingModel: () => WritingModel | undefined,
-    commands: boolean,
-  ): ReturnType<typeof buildFirstmateTools>;
-  sequences(): ServedSequences;
-  /** The app command the running turn waits on, for the line its time limit cuts it with. */
-  waitingOn(): string | undefined;
-  /** What the conversation read is no longer vouched for: the next input is complete. */
-  contextChanged(): void;
-  /**
-   * A session opened on this conversation (`seatIdentity`): the same
-   * conversation keeps what it read, and another one reads it all again.
-   */
-  sessionOpened(conversation: string): void;
-  /**
-   * The conversation goes on in a cut copy, `conversation`: the next input is
-   * complete. Settles once what that input reads ahead is read.
-   */
-  conversationCut(conversation: string): Promise<void>;
-  /** The conversation is whole again, under `conversation`; what was read stays read. */
-  conversationWhole(conversation: string): void;
-  onSessionEvent(event: SessionEvent): void;
-  /** The attached session is let go: none of its events arrive any more. */
-  sessionReleased(): void;
-  /** One delivery attempt of the first mate's inbox lane. */
-  drain(): Promise<void>;
-};
-
 export class FirstmateSeat {
   session: ModelSession | undefined;
   /** The attach in flight, so a second asker shares it; settles without a session once stopped. */
   creating: Promise<ModelSession | undefined> | undefined;
+  /** The conversation's opening and leaving, which the captain's interrupt ends. */
+  readonly opening: SeatOpening;
+  get openingStops(): number {
+    return this.opening.stops;
+  }
+  /** The attached session's calls; `over` once the captain stopped its turn. */
+  private calls = { over: false };
   /** The purge under way, which stops the attach in flight and holds back the next (`forget`). */
   private purging: Promise<void> | undefined;
   /** The late turn's cut in flight, so a second asker shares it and no pass writes the files meanwhile. */
@@ -158,8 +135,6 @@ export class FirstmateSeat {
   private disposed = false;
   boundAccountId: string | undefined;
   boundLocal = false;
-  /** The attached session is served commands in place of its tools (docs/axi-commands.md). */
-  commands = false;
   /** Consecutive thinking-runaway failures; Reset on a clean turn or Retry. */
   runawayStreak = 0;
   /** After RUNAWAY_REFUSE_AFTER, idle turns wait for Retry rather than hang. */
@@ -222,6 +197,10 @@ export class FirstmateSeat {
     private readonly options: FirstmateAgentOptions,
     private readonly host: FirstmateSeatHost,
   ) {
+    this.opening = new SeatOpening(
+      () => host.now(),
+      () => host.openingMoved?.(),
+    );
     this.localSeat = options.localOrchestrator;
     this.refusals = new FirstmateRefusals(options, this);
     this.summaryPoint = new SeatSummaryPoint(options.settings);
@@ -293,6 +272,30 @@ export class FirstmateSeat {
   reopenForRetry(): void {
     if (this.host.running() || this.session?.isStreaming()) return;
     this.detach();
+  }
+
+  /** The captain stopped the attached session's turn: a call it still makes runs nothing. */
+  refuseCalls(): void {
+    this.calls.over = true;
+  }
+
+  /**
+   * The turn the captain interrupted has ended: its session is let go of, and
+   * the next turn opens the conversation again from its saved id. That
+   * opening waits until the old session is gone, so two never write one
+   * transcript; one still there after the stop's own wait is ended.
+   */
+  leaveInterrupted(): void {
+    const { session } = this;
+    try {
+      this.detach();
+    } catch (caught) {
+      console.warn("[firstmate] an interrupted session did not let go cleanly:", caught);
+      this.session = undefined;
+      this.host.sessionReleased();
+    }
+    this.host.contextChanged();
+    if (session) this.opening.after(session);
   }
 
   /**
@@ -367,12 +370,15 @@ export class FirstmateSeat {
     // supervision session retired with S7c; a leftover transcripts dir still goes.
     // The client's own copies under ~/.claude/projects stay. An attach in flight
     // writes there too, until it has stopped and what it opened has closed, and
-    // so does a late turn's cut, until it finds its session closed.
+    // so does a late turn's cut, until it finds its session closed, and what an
+    // interrupt or the opening's limit let go of.
     await Promise.all([
       session?.closed().catch(() => {}),
       this.creating?.catch(() => {}),
       this.cutting,
     ]);
+    // After the others: a press during the purge lets go of the opening only then.
+    await this.opening.quiet();
     const refusals = await Promise.all([
       removePastRefusals(this.options.paths.firstmateSessionsDir),
       removePastRefusals(this.options.paths.firstmateClaudeDir),
@@ -416,17 +422,19 @@ export class FirstmateSeat {
     while (this.purging) await this.purging;
     if (this.disposed) return undefined;
     if (this.session) return this.session;
+    const stops = this.opening.stops;
     if (this.creating) {
       try {
         await this.creating;
       } catch {
         return undefined;
       }
+      if (!this.session && this.opening.stops !== stops) return undefined;
       return this.session ?? this.ensureSession();
     }
     this.attaching = undefined;
     this.pausedAtAttach = false;
-    this.creating = this.doCreateSession();
+    this.creating = this.opening.open((opening) => this.doCreateSession(opening));
     let failure: string | undefined;
     try {
       await this.creating;
@@ -437,6 +445,7 @@ export class FirstmateSeat {
     } finally {
       this.creating = undefined;
     }
+    if (failure === undefined && !this.session && this.opening.stops !== stops) return undefined;
     // A purge stops an attach, or lets go of what it opened before this line
     // runs: neither is a failure, so it is asked for again.
     if (failure === undefined) return this.session ?? this.ensureSession();
@@ -466,8 +475,11 @@ export class FirstmateSeat {
   /** Why the last session create failed, for the ask that turn had opened. */
   sessionFailure: string | undefined;
 
-  /** Attaches the session, or stops with none once a quit or a purge began. */
-  private async doCreateSession(): Promise<ModelSession | undefined> {
+  /** Attaches the session, or stops with none once a quit or a purge began, or the opening was stopped. */
+  private async doCreateSession(opening: Opening): Promise<ModelSession | undefined> {
+    const over = () => this.disposed || this.purging !== undefined || opening.over;
+    if (this.opening.leaving) await this.opening.leaving;
+    if (over()) return undefined;
     const left = this.localSeat ? undefined : crewOnlyFirstmate(this.options);
     const model = resolveModel(this.options, this.localSeat);
     if (!model) {
@@ -483,7 +495,7 @@ export class FirstmateSeat {
       : this.options.flagship
         ? await this.options.flagship.resolveBinding(model.provider)
         : { backend: "pi", runtime: this.options.modelRuntime };
-    if (this.disposed || this.purging) return undefined;
+    if (over()) return undefined;
     const factory = this.seats[binding.backend];
     if (!factory) {
       // No factory seats this backend: the create fails like any other, so
@@ -500,6 +512,7 @@ export class FirstmateSeat {
     this.boundLocal = Boolean(local);
     await mkdir(this.options.paths.firstmateHomeDir, { recursive: true });
     await mkdir(this.options.paths.firstmateSessionsDir, { recursive: true });
+    if (over()) return undefined;
     // A move from another backend starts a new conversation from the
     // digest: that backend's own last session may be weeks old and would
     // read as the current one. Its file stays where it is.
@@ -512,22 +525,18 @@ export class FirstmateSeat {
         : this.recordedResume(binding.backend);
     // Bind each tool set to its own attachment, not the seat a later pick will open.
     let writer: ModelSession | undefined;
-    const answerWhole = factory.controlProfile.toolAnswerWhole;
-    const commands = this.options.appToolCommands?.(binding.backend) ?? false;
-    // Set before the tools and instructions are built, whose words follow it.
-    this.commands = commands;
-    const typed = this.host.tools(
-      commands ? undefined : answerWhole,
-      () => writer?.writingModel?.(),
-      commands,
+    const calls = { over: false };
+    const { tools, commands } = seatServing(
+      this.host.tools(
+        () => writer?.writingModel?.(),
+        () => calls.over,
+      ),
+      factory.controlProfile.toolAnswerWhole,
+      (event) => {
+        if (writer !== undefined && writer === this.session) this.toolHeard(event);
+      },
     );
-    const serving = commands
-      ? seatServing(typed, answerWhole, (event) => {
-          if (writer !== undefined && writer === this.session) this.toolHeard(event);
-        })
-      : undefined;
-    const tools = serving?.tools ?? typed;
-    const stamp = firstmateContractStamp(tools, binding.backend, serving?.commands);
+    const stamp = firstmateContractStamp(tools, commands, binding.backend);
     this.toolsSha = stamp.toolsSha;
     this.promptSha = stamp.promptSha;
     const sequences = this.host.sequences();
@@ -537,12 +546,7 @@ export class FirstmateSeat {
         binding,
         model,
         tools,
-        ...(serving
-          ? {
-              commands: serving.commands,
-              typed: this.host.tools(answerWhole, () => writer?.writingModel?.(), false),
-            }
-          : {}),
+        commands,
         instructions: { text: sequences.text, sha: sequences.sha },
         ...(resume ? { resume } : {}),
         summaryRule: (automatic) => this.summaryPoint.rule(automatic),
@@ -553,10 +557,10 @@ export class FirstmateSeat {
         waitingOn: () => this.host.waitingOn(),
       }),
     );
-    if (this.disposed || this.purging) {
+    if (over()) {
       session.dispose();
-      // The purge removes the folders it writes its last copy into next.
-      if (this.purging) await session.closed().catch(() => {});
+      // A purge removes the folders it writes its last copy into next.
+      if (this.purging || opening.over) await session.closed().catch(() => {});
       return undefined;
     }
     // A session resumed on the conversation the delivery view was read in
@@ -593,6 +597,7 @@ export class FirstmateSeat {
     // With no wait since the look above, so a purge finds this attach still to
     // stop or its session to let go of.
     this.session = session;
+    this.calls = calls;
     return session;
   }
 
@@ -734,7 +739,7 @@ export class FirstmateSeat {
     );
   }
 
-  /** A typed tool a command ran, told as the call a first mate served tools makes of it. */
+  /** A typed tool a command ran, told as a call of that tool. */
   private toolHeard(event: Parameters<SeatToolHeard>[0]): void {
     const call = { taskId: FIRSTMATE_SESSION_ID, callId: event.id, toolName: event.tool };
     this.host.onSessionEvent(
@@ -1057,7 +1062,7 @@ export class FirstmateSeat {
           : "its previous account is no longer available.";
       // What the cut-off turn read was held for this account's reset or
       // sign-in; the sibling serves it now (INF-8296).
-      this.options.inbox.endOutage(FIRSTMATE_RECIPIENT);
+      this.options.inbox.holds.endOutage(FIRSTMATE_RECIPIENT);
       return this.rebind(sibling.id, seatSiblingLine(sibling.label, why));
     }
     // No sibling has room: a saved reset may end the pause, when the account's
@@ -1084,6 +1089,7 @@ export class FirstmateSeat {
     const fresh =
       previous?.accountId !== accountId ||
       previous.class !== pause.class ||
+      !sameBudget(previous.budget, pause.budget) ||
       previous.move !== other?.providerId;
     if (fresh) {
       this.attemptOffered = undefined;
@@ -1091,6 +1097,7 @@ export class FirstmateSeat {
         accountId,
         class: pause.class,
         ...(other ? { move: other.providerId } : {}),
+        ...(pause.budget ? { budget: pause.budget } : {}),
       };
     }
     void this.session?.detach();
@@ -1114,7 +1121,7 @@ export class FirstmateSeat {
     });
     flagship.record(other ? "move-offered" : "paused", accountId, [
       `${flagship.labelOf(accountId) ?? accountId}: ${pause.class}`,
-      ...(other ? [`offered ${other.providerName}: it has headroom`] : ["nothing else can serve"]),
+      ...(other ? [`offered ${other.providerName}: it can serve`] : ["nothing else can serve"]),
     ]);
     this.options.supervisor.cards.hostCards.addFirstmatePauseCard(card);
   }
@@ -1127,15 +1134,19 @@ export class FirstmateSeat {
       providerId && flagship ? flagship.providerNameOf(providerId) : "its provider";
     const other = this.moveOption(accountId, providerId, pause);
     const access = flagship?.accessOf(accountId);
+    const gateway = pause.class === "signed_out" && flagship?.gatewayRefusal(accountId);
     const credits = pause.class === "no_headroom" ? flagship?.creditsOffer(accountId) : undefined;
     return {
       pause: pause.class,
       ...(access ? { access } : {}),
+      ...(gateway ? { gateway } : {}),
       body: this.pauseCardBody(accountId, pause, providerName, other?.providerName),
       ...(flagship?.labelOf(accountId) ? { accountId } : {}),
       providerName,
       ...(other ? { move: other } : {}),
       ...(pause.model ? { modelHeld: true } : {}),
+      ...(pause.budget ? { budget: true } : {}),
+      ...(pause.spendingLimit ? { spendingLimit: true } : {}),
       ...(this.rechecking ? { checking: true } : {}),
       ...(this.offersAttempt(accountId, pause) ? { attempt: true } : {}),
       ...(credits ? { credits } : {}),
@@ -1148,7 +1159,7 @@ export class FirstmateSeat {
   /**
    * Where a paused seat could move, asked on its card: for a credits-only
    * model held alone, another model of the same account (a model change,
-   * so it asks); otherwise another provider with headroom (rung 2).
+   * so it asks); otherwise another provider that can serve (rung 2).
    * `providerId` names one model as `provider/model` for the move.
    */
   private moveOption(
@@ -1170,7 +1181,7 @@ export class FirstmateSeat {
           }
         : undefined;
     }
-    return providerId ? flagship.otherProviderOption(providerId) : undefined;
+    return flagship.otherWayOn(providerId, pause.class);
   }
 
   /** What a pause card says: what stopped the seat, what is kept, and what it asks. */
@@ -1183,6 +1194,11 @@ export class FirstmateSeat {
     const flagship = this.options.flagship;
     if (!flagship) return "";
     const providerId = flagship.providerOf(accountId);
+    if (pause.budget) return budgetSpentBody(flagship.pauseSentence(accountId, pause), moveTo);
+    if (pause.spendingLimit) {
+      const sentence = flagship.pauseSentence(accountId, pause);
+      return spendingLimitBody(sentence, providerName, moveTo, this.rechecking);
+    }
     if (pause.class === "no_headroom") {
       const summary = providerId ? flagship.exhaustionSummary(providerId) : undefined;
       // One account (Claude has one login ever) is named, never counted.
@@ -1197,6 +1213,7 @@ export class FirstmateSeat {
       }`;
       const resets = this.savedResetsWords(accountId, providerName);
       const offer = flagship.creditsOffer(accountId);
+      if (offer?.unknown) return `${spent} ${creditsOfferSentence(offer)}${checked}${resets}`;
       if (offer)
         return `${spent} ${creditsOfferSentence(offer)} Your messages are kept, and your first mate and crew wait until then unless you keep going on credits.${checked}${resets}`;
       if (pause.model)
@@ -1219,6 +1236,8 @@ export class FirstmateSeat {
     if (moveTo) return `${said} Move your first mate to ${moveTo} in the meantime?`;
     if (pause.class === "refused") return `${said} Then choose Try ${providerName} again.`;
     if (pause.class === "signed_out") {
+      const gateway = flagship.gatewayRefusal(accountId);
+      if (gateway) return `${said} ${gatewayWayText(gateway)}`;
       const access = flagship.accessOf(accountId);
       return access
         ? `${said} ${CLAUDE_ACCESS_RENEW_WORDS[access]}`
@@ -1237,7 +1256,7 @@ export class FirstmateSeat {
     const resets = flagship?.savedResetsNow(accountId);
     if (!flagship || !resets) return "";
     const label = flagship.labelOf(accountId);
-    const account = label ? `${providerName} · ${label}` : providerName;
+    const account = label ? `${providerName}${FACT_GAP}${label}` : providerName;
     return ` ${savedResetsWords({ account, ...resets })}`;
   }
 
@@ -1250,18 +1269,7 @@ export class FirstmateSeat {
   private allowanceCheckWords(accountId: string): string {
     const flagship = this.options.flagship;
     if (!flagship) return "";
-    if (this.rechecking) return ` ${ALLOWANCE_CHECKING_WORDS}`;
-    const check = flagship.allowanceCheck(accountId);
-    if (!check) return "";
-    return ` ${allowanceCheckedWords(
-      check.read
-        ? {
-            read: true,
-            time: clockTime(check.at),
-            ...(check.identity ? { identity: check.identity } : {}),
-          }
-        : { read: false, ...(check.at !== undefined ? { time: clockTime(check.at) } : {}) },
-    )}`;
+    return allowanceCheckLine(flagship.allowanceCheck(accountId), this.rechecking);
   }
 
   /**
@@ -1282,7 +1290,7 @@ export class FirstmateSeat {
     if (!flagship || paused.accountId !== this.seatAccount()) return;
     this.options.supervisor.cards.hostCards.clearAuthDecisionCard(FIRSTMATE_SIGN_IN_CARD_ID);
     // What waited out the pause is due now, whatever its backoff said.
-    this.options.inbox.endOutage(FIRSTMATE_RECIPIENT);
+    this.options.inbox.holds.endOutage(FIRSTMATE_RECIPIENT);
     const label = flagship.labelOf(paused.accountId) ?? "its account";
     flagship.record("serves-again", paused.accountId, [`${label}: no longer ${paused.class}`]);
     this.options.broadcastEvent({
@@ -1305,6 +1313,9 @@ export class FirstmateSeat {
     if (paused && (paused.accountId !== this.seatAccount() || !flagship.pause(paused.accountId))) {
       this.servesAgain();
     }
+    // An allowance reading can settle whose refusal stands while the kept
+    // message still backs off, so no drain comes to revise the open card.
+    this.showStandingCard("signed_out", { reviseOnly: true });
     const movedFrom = this.options.settings.getFirstmateMovedFrom();
     if (!movedFrom) return;
     if (!flagship.labelOf(movedFrom.accountId)) {
@@ -1406,9 +1417,11 @@ export class FirstmateSeat {
     const accountId = attempt ?? arg;
     // On a spent allowance, trying again is reading it again; the attempt
     // the card offers once a reading saw no change goes by the provider's
-    // answer instead (`Flagship.tryPastSpent`).
-    if (flagship.pause(accountId)?.class === "no_headroom") {
-      if (attempt === undefined) {
+    // answer instead (`Flagship.tryPastSpent`). No provider answers for the
+    // person's own budget, so a press kept from before it was spent only reads.
+    const pause = flagship.pause(accountId);
+    if (pause?.class === "no_headroom") {
+      if (attempt === undefined || pause.budget) {
         void this.recheckAllowance({ fromCard: true });
         return;
       }
@@ -1417,7 +1430,7 @@ export class FirstmateSeat {
     } else flagship.tryAgain(accountId);
     if (this.paused?.accountId === accountId) this.paused = undefined;
     this.options.supervisor.cards.hostCards.withdrawFirstmatePauseCards("trying again");
-    this.options.inbox.endOutage(FIRSTMATE_RECIPIENT);
+    this.options.inbox.holds.endOutage(FIRSTMATE_RECIPIENT);
     void this.host.drain();
   }
 
@@ -1467,7 +1480,7 @@ export class FirstmateSeat {
 
   /** Whether the pause card offers the attempt in place of another recheck. */
   private offersAttempt(accountId: string, pause: SeatPause): boolean {
-    return pause.class === "no_headroom" && !this.rechecking && this.attemptOffered === accountId;
+    return takesAttempt(pause) && !this.rechecking && this.attemptOffered === accountId;
   }
 
   private async runRecheck(): Promise<QuotaSnapshotView | undefined> {
@@ -1490,16 +1503,18 @@ export class FirstmateSeat {
   }
 
   private showSpentAllowanceCard(): void {
-    const flagship = this.options.flagship;
+    this.showStandingCard("no_headroom", { reviseOnly: !this.recheckRaises });
+  }
+
+  /** The open pause card with today's words, while the seat still pauses for `kind`. */
+  private showStandingCard(kind: SeatPause["class"], options: { reviseOnly: boolean }): void {
     const paused = this.paused;
-    if (!flagship || paused?.class !== "no_headroom") return;
-    const pause = flagship.pause(paused.accountId);
-    if (pause?.class !== "no_headroom") return;
+    if (paused?.class !== kind) return;
+    const pause = this.options.flagship?.pause(paused.accountId);
+    if (pause?.class !== kind) return;
     this.options.supervisor.cards.hostCards.addFirstmatePauseCard(
       this.pauseCard(paused.accountId, pause),
-      {
-        reviseOnly: !this.recheckRaises,
-      },
+      options,
     );
   }
 
@@ -1584,7 +1599,7 @@ export class FirstmateSeat {
         },
         fromIdentity: this.boundSeat.identity,
         by: "captain",
-        ...(pause ? { reason: pause.class } : {}),
+        ...(pause ? { reason: pause.budget ? ("budget_spent" as const) : pause.class } : {}),
       };
     }
     this.captainChoseWaitingMove();
@@ -1595,7 +1610,7 @@ export class FirstmateSeat {
     this.options.settings.setFirstmateBinding(model, accountId ?? null);
     // Rows held for the account the seat leaves (a spent allowance's reset)
     // are due on the seat it goes to.
-    this.options.inbox.endOutage(FIRSTMATE_RECIPIENT);
+    this.options.inbox.holds.endOutage(FIRSTMATE_RECIPIENT);
     // A running turn's end, or the turn an attach in flight is for, passes
     // admission next, which re-opens on this model.
     if (this.host.running() || this.creating || this.session?.isStreaming()) {
@@ -1630,22 +1645,27 @@ export class FirstmateSeat {
   }
 
   /** Auth-vs-generic dispatch for every failure channel (create, throw, provider). */
-  raiseSessionFailureCard(message: string): void {
+  raiseSessionFailureCard(
+    message: string,
+    typed: Pick<TurnFailed, "summaryRefused" | "cutOff" | "serverReason"> = {},
+  ): void {
+    const { summaryRefused, cutOff, serverReason } = typed;
     // The lane serves the words again by itself (`releaseAfterProviderFailure`),
     // so the card would ask the captain for nothing; the feed line tells the cut.
     if (commandWaitedOn(message) !== undefined) return;
-    if (isAuthFailureMessage(message) || message.includes("No signed-in model")) {
+    if (turnFailureReason(message, true, summaryRefused, cutOff) === "sign_in") {
       const account = this.seatAccount();
       const access = account ? this.options.flagship?.accessOf(account) : undefined;
+      const move = this.options.flagship?.otherWayOn(this.currentProviderId(), "signed_out");
       this.options.supervisor.cards.hostCards.addAuthDecisionCard(
         FIRSTMATE_SIGN_IN_CARD_ID,
         "firstmate",
         this.signInCardBody(),
-        { ...(account ? { account } : {}), ...(access ? { access } : {}) },
+        { account, access, flagshipMove: move },
       );
       return;
     }
-    this.raiseTurnFailureCard(formatFlagshipError(this.session?.modelRef(), message));
+    this.raiseTurnFailureCard(formatFlagshipError(this.session?.modelRef(), message), serverReason);
   }
 
   /**
@@ -1739,14 +1759,14 @@ export class FirstmateSeat {
     this.options.supervisor.cards.hostCards.withdrawHostCard(FIRSTMATE_PICTURES_CARD_ID, reason);
   }
 
-  raiseTurnFailureCard(message: string): void {
+  raiseTurnFailureCard(message: string, serverReason?: string): void {
     // The agent-down set (ruling D6): a host card under a stable id, so
     // repeated failures (a provider outage across several turns) revise
     // one card in place instead of stacking copies.
     const body = this.runawayRefused
       ? `${message}\n\nFirstmate will not try again until you press Retry.`
       : message;
-    this.options.supervisor.cards.hostCards.addFirstmateFailureCard(body);
+    this.options.supervisor.cards.hostCards.addFirstmateFailureCard(body, serverReason);
   }
 
   /**

@@ -1,6 +1,9 @@
 import * as m from "@shared/i18n/messages.generated";
+import { cloudRunsOnlyHere } from "@shared/repos";
+import { CLOUD, type ContainerRuntime, RUNTIME_NAMES, savedRunsIn } from "@shared/runsIn";
 import { ComputerBehindError, contractChange, listsChange } from "../connection/contractChanges";
 import type { PlacedCopiesOptions } from "./placedCopies";
+import { runsInChange } from "./placedSpecs";
 
 /** A placed start uses the project's working branch (`working-branch-prepare.md`). */
 const WORKING_BRANCH_PREPARE = contractChange("working-branch-prepare");
@@ -55,4 +58,29 @@ export function workingCopyAccount(
       () => !!options.projectAccount?.(project),
     );
   return { account };
+}
+
+/**
+ * The container runtime of a task's commands, as an order that makes its
+ * working copy there carries it: an older computer would make a worktree and
+ * run every command on itself, so it is waited for.
+ */
+export function workingCopyRunsIn(
+  options: VersionReach & Pick<PlacedCopiesOptions, "tasks">,
+  deviceId: string,
+  taskId: string,
+): { runsIn?: ContainerRuntime } {
+  const runsIn = savedRunsIn(options.tasks.get(taskId)?.runsIn);
+  if (!runsIn) return {};
+  if (runsIn === CLOUD)
+    // i18n-exempt: served to the first mate, which words it for the captain.
+    throw new Error(`${cloudRunsOnlyHere()} It cannot move.`);
+  if (!listsChange(options.devices.version(deviceId)?.changes, runsInChange(runsIn)))
+    throw new ComputerBehindError(
+      // i18n-exempt: served to the first mate, which words it for the captain.
+      `${options.deviceName(deviceId)} must be updated before it can run this task's commands in ${RUNTIME_NAMES[runsIn]}.`,
+      deviceId,
+      runsInChange(runsIn),
+    );
+  return { runsIn };
 }

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Server as NetServer, Socket } from "node:net";
 import type { Duplex } from "node:stream";
+import { CARDS_DELTA_CHANNEL } from "@shared/cardChanges";
 import type { CardDraft } from "@shared/cardDrafts";
 import {
   channelIn,
@@ -24,16 +25,10 @@ import {
   invokeArgs,
   listedChanges,
   PAIR_PATH,
-  REMOVAL_NOTICE,
   REPLACED_PUSH_CHANNEL,
+  TAILSCALE_COMMAND_PATH,
 } from "@shared/connection";
-import {
-  contractAccess,
-  readsEndedCards,
-  readsSeenUpdate,
-  readsSharedCards,
-  takesWork,
-} from "@shared/contractFeatures";
+import { contractAccess, readsSharedCards, takesWork } from "@shared/contractFeatures";
 import {
   type DeviceRole,
   deviceMayBe,
@@ -42,7 +37,7 @@ import {
   isPhoneSystem,
 } from "@shared/devices";
 import { type FmEvent, isStreamedEvent } from "@shared/events";
-import { changesFeed } from "@shared/feed";
+import { changesFeed } from "@shared/feedRule";
 import { HOME_MOVED_LIVE } from "@shared/homeMove";
 import {
   type CoreInvokeChannel,
@@ -71,28 +66,11 @@ import type { LoopbackEnds } from "../placed/loopbackCaller";
 import { LocalYesRefusal } from "../policy/localYes";
 import { isLoopback, listenAddresses, listenOn } from "./addresses";
 import { callLiveAbout } from "./callFrames";
-import {
-  CARD_ANSWER_SKIPPED,
-  CARD_ANSWERED_BY_CREWMATE,
-  CARD_APP_NOTE,
-  CARD_ASKED_REPLIED,
-  CARD_DRAFTS_CHANGE,
-  CARD_FILE_KIND,
-  CARD_LIVE_READS,
-  CARD_NOTE_PLACES,
-  CARD_VOICE_PRESSES,
-  cardPushFor,
-  FIRSTMATE_CARD_EFFORT,
-  FSEVENTSD_AUTO_RESTART,
-  FSEVENTSD_RESOURCE_READING,
-  MERGE_CARD_FILES,
-  PLAN_STEPS_IN_BODY,
-  REVISION_LINK_SAID,
-  SENT_FILES,
-  SENT_PICTURES,
-  THREAD_LINE_SAID,
-} from "./cardCompatibility";
+import { CARD_DRAFTS_CHANGE, cardPushFor } from "./cardCompatibility";
+import { CARDS_DELTA_CHANGE, type CardChange, CardDeltas, cardsDeltaFrame } from "./cardDeltas";
 import { describeCatchUp, watchCatchUp } from "./catchUpLog";
+import { connectionContacts } from "./connectionContacts";
+import { connectionCuts } from "./connectionCuts";
 import type { Client, Listening, Run } from "./connectionState";
 import {
   type ConnectionOptions,
@@ -100,15 +78,13 @@ import {
   LOCAL_CLIENT,
   type PairedDevice,
   type RunningDeviceVersion,
-  type ViewDeviceContact,
-  type WorkDeviceContact,
-  type WorkDeviceVersion,
 } from "./connectionTypes";
 import { CONTRACT_CHANGES, changeLists, contractChange, listsChange } from "./contractChanges";
 import * as controlOff from "./controlOff";
+import { ConversationNotOpenError } from "./conversationNotOpen";
 import { bindConnectionListener } from "./deviceListener";
-import { answerRequest, type RequestAnswerSeams } from "./deviceRequest";
-import { readsCallBetweenParts, readsFrameParts } from "./frameParts";
+import { answerOutcome, answerRequest, type RequestAnswerSeams } from "./deviceRequest";
+import { readsAnswersBetweenParts, readsCallBetweenParts, readsFrameParts } from "./frameParts";
 import { beat, newHeartbeat } from "./heartbeat";
 import { heldAsks } from "./heldAsks";
 import { answerApp } from "./homeApp";
@@ -116,20 +92,25 @@ import { answerSource } from "./homeSource";
 import {
   DEFAULT_JOURNAL_LIMITS,
   EventJournal,
+  type JournalEntry,
   type ReplayEntry,
   replacedFrame,
   replayBytes,
   replayOf,
+  WHOLE_LISTS,
 } from "./journal";
 import { cameThrough, type Listened, listenChange } from "./listenChange";
 import { type OpenLocalDoor, openLocalDoor } from "./localDoor";
 import { FIRST_REQUEST_ID, OrderTooLongError } from "./orderFrame";
+import { OrderUnansweredError, orderLimitMs } from "./orderLimits";
 import { answerPair } from "./pairRequest";
 import { phoneNamedPush } from "./phoneNamed";
 import { socketRoute } from "./remoteRoute";
 import { readBody } from "./requestBody";
 import { draftFor } from "./reviewModelDraftCompatibility";
 import {
+  STEP_TERMINAL_HERE,
+  STEP_TERMINAL_OPENED,
   TERMINAL_STEP,
   type TerminalStepReads,
   terminalStepFrames,
@@ -137,11 +118,10 @@ import {
 
 /** A phone says how long its catch-up took (`catch-up-shown.md`). */
 const CATCH_UP_SHOWN_CHANGE = contractChange(CATCH_UP_SHOWN);
-/** A device hears its removal as a frame and closes itself (`removal-notice.md`). */
-const REMOVAL_NOTICE_CHANGE = contractChange(REMOVAL_NOTICE);
 // Older views cannot read Secrets; phones approve uses without opening its Settings page.
 const SECRETS_FROM_A_VIEW = contractChange("secrets-from-a-view");
 const PAIRED_SECRET_COPY = contractChange("paired-secret-copy");
+const KEYRING_FROM_PHONE = contractChange("keyring-from-phone");
 const ADMIN_STEPS = contractChange("admin-steps");
 const SIGNED_SECRET_REMOVALS = contractChange("signed-secret-removals");
 const SECRETS_PAGE: ReadonlySet<CoreInvokeChannel> = new Set<CoreInvokeChannel>([
@@ -155,11 +135,14 @@ const SECRETS_PAGE: ReadonlySet<CoreInvokeChannel> = new Set<CoreInvokeChannel>(
 /** The name on the local door's own certificate. */
 const LOCAL_DOOR_NAME = "Infinitary local door";
 
+import { MESSAGE_COMPRESSION } from "./messageCompression";
 import { encodedOnce, type FrameAbout, Outbox, PHONE_PART_BYTES } from "./outbox";
+import { RequestOutcomes } from "./requestOutcomes";
 import { holdStaged } from "./stagedText";
 import { actionReadsFor } from "./taskAllow";
 import {
   COMPUTER_READINGS_LIVE,
+  cardReadsFor,
   EVERY_VIEW_ASKS,
   STREAMED_EVENTS_LIVE,
   type Unnumbered,
@@ -216,7 +199,12 @@ function terminalReadsOf(client: {
     : local || client.device.onThisMac
       ? [TERMINAL_HOME_ID, ...(local ? [] : [client.device.id])]
       : [client.device.id];
-  return { reads: local || listsChange(client.changes, TERMINAL_STEP), here };
+  return {
+    reads: local || listsChange(client.changes, TERMINAL_STEP),
+    here,
+    inCard: !client.phone && (local || listsChange(client.changes, STEP_TERMINAL_HERE)),
+    picks: !client.phone && (local || listsChange(client.changes, STEP_TERMINAL_OPENED)),
+  };
 }
 
 /**
@@ -242,6 +230,15 @@ function askerOf(
       !listsChange(changes, channel === "inf:admin-step:home" ? ADMIN_STEPS : PAIRED_SECRET_COPY))
   )
     return null;
+  // Only a phone asks this way: a window unlocks from its own Secrets page.
+  if (
+    channel === "inf:secrets:keyring" &&
+    (role !== "view" ||
+      device === LOCAL_DEVICE ||
+      !phone ||
+      !listsChange(changes, KEYRING_FROM_PHONE))
+  )
+    return null;
   // A client of the local door asks as the window on this computer always
   // has: everything but the work requests, as the captain himself.
   if (role === "view" && device === LOCAL_DEVICE)
@@ -252,6 +249,8 @@ function askerOf(
     (phone || !listsChange(changes, SECRETS_FROM_A_VIEW))
   )
     return null;
+  // A phone and a paired browser draw no bar to press, so neither is told a hidden secret (docs/private-details.md, "Showing a secret").
+  if (phone && channel === "inf:tasks:secret") return null;
   if (role === "view")
     return isViewInvokeChannel(channel)
       ? {
@@ -309,10 +308,6 @@ const WHOLE_LIST_READS: Partial<Record<string, (typeof RELOAD_READS)[number]>> =
 const asksLightBoard = (args: unknown): boolean =>
   Array.isArray(args) && (args[0] as { closed?: unknown } | null)?.closed === false;
 
-const mebibytes = (bytes: number): string => `${(bytes / 2 ** 20).toFixed(1)} MiB`;
-// i18n-exempt: the home's log words, which only a developer reads
-const DEVICE_WORDS = { mac: "a Mac", work: "a work computer", view: "a view device" } as const;
-
 /** The heartbeat's own timer: an interval that never keeps the process running. */
 function beatOnWallClock(beat: () => void, ms: number): () => void {
   const timer = setInterval(beat, ms);
@@ -357,7 +352,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
   const removalGraceMs = options.removalGraceMs ?? 1_000;
   const maxBufferedBytes = options.maxBufferedBytes ?? 32 * 1024 * 1024;
   // Half the limit goes ahead of an answer at most, leaving the other half
-  // for the one order that waits in the outbox (`whenClear`) and pushes.
+  // for the one order that waits in the outbox (`whenOrderRoom`) and pushes.
   const pacing = {
     pieceBytes: options.pieceBytes ?? 4 * 1024,
     aheadTrips: options.aheadTrips ?? 2,
@@ -377,67 +372,16 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
   /** Why changes wait while the first mate moves to another computer; null otherwise. */
   let moving: string | null = null;
   const windowAsked = heldAsks<Client>();
-  const workListeners = new Set<(contact: WorkDeviceContact) => void>();
-  const sentListeners = new Set<(deviceId: string, bytes: number) => void>();
-  const tellSent = (deviceId: string, bytes: number) => {
-    for (const listener of [...sentListeners]) {
-      try {
-        listener(deviceId, bytes);
-      } catch (error) {
-        onProblem(`a send listener failed: ${(error as Error).message}`);
-      }
-    }
-  };
-  // What the listeners were told and still holds, for one that listens late (`welcomedNow`).
-  const toldVersions = new Map<string, WorkDeviceVersion>();
-  const toldWork = new Set<string>();
-  const toldViews = new Set<string>();
-  const versionListeners = new Set<(deviceId: string, version: WorkDeviceVersion | null) => void>();
-  const tellVersion = (deviceId: string, version: WorkDeviceVersion | null) => {
-    if (version) toldVersions.set(deviceId, version);
-    else toldVersions.delete(deviceId);
-    for (const listener of [...versionListeners]) {
-      try {
-        listener(deviceId, version);
-      } catch (error) {
-        onProblem(`a version listener failed: ${(error as Error).message}`);
-      }
-    }
-  };
-  const tellWork = (contact: WorkDeviceContact) => {
-    if (contact.contact === "in-reach") toldWork.add(contact.deviceId);
-    else toldWork.delete(contact.deviceId);
-    for (const listener of [...workListeners]) {
-      try {
-        listener(contact);
-      } catch (error) {
-        onProblem(`a work listener failed: ${(error as Error).message}`);
-      }
-    }
-  };
-  const listeningListeners = new Set<(listening: string[]) => void>();
   const listeningNow = () => [...(run?.addresses ?? [])];
-  const tellListening = () => {
-    for (const listener of [...listeningListeners]) {
-      try {
-        listener(listeningNow());
-      } catch (error) {
-        onProblem(`a listening listener failed: ${(error as Error).message}`);
-      }
-    }
-  };
-  const viewListeners = new Set<(contact: ViewDeviceContact) => void>();
-  const tellView = (contact: ViewDeviceContact) => {
-    if (contact.contact === "in-reach") toldViews.add(contact.deviceId);
-    else toldViews.delete(contact.deviceId);
-    for (const listener of [...viewListeners]) {
-      try {
-        listener(contact);
-      } catch (error) {
-        onProblem(`a view listener failed: ${(error as Error).message}`);
-      }
-    }
-  };
+  const contacts = connectionContacts({ listeningNow, onProblem });
+  const { tellSent, tellVersion, tellWork, tellListening, tellView } = contacts;
+  const { behind, cut, whoIs } = connectionCuts({
+    devices,
+    pacing,
+    maxBufferedBytes,
+    removalGraceMs,
+    onProblem,
+  });
   /**
    * The newest welcomed connection of a computer that takes work, if any;
    * with `anyVersion`, of one that takes no work too.
@@ -572,6 +516,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
     let journal = new EventJournal(options.journal ?? DEFAULT_JOURNAL_LIMITS);
     // The bytes of the newest answer to each read a view's reload makes first.
     const reloadWeights = new Map<string, number>();
+    const outcomes = new RequestOutcomes();
     // A phone's reload reads the board without its closed rows, which on a long
     // record weighs a fraction of the whole board, so it is weighed apart; a
     // whole board pushed never sets it. A computer's window keeps `reloadWeights`.
@@ -580,7 +525,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
     const sockets = new WebSocketServer({
       noServer: true,
       clientTracking: false,
-      perMessageDeflate: false,
+      perMessageDeflate: MESSAGE_COMPRESSION,
       maxPayload: CONNECTION_MAX_FRAME_BYTES,
     });
     const send = (
@@ -619,6 +564,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
         const spelled = channelIn(channel, client.spelling);
         const payload =
           channel === DRAFTS_CHANNEL ? draftFor(sent as CardDraft, client.changes) : sent;
+        if (payload === null) continue;
         if (mode === "live") {
           send(client, JSON.stringify({ t: "live", channel: spelled, payload }), "live");
           continue;
@@ -630,6 +576,58 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
         if (seq > 0)
           send(client, JSON.stringify({ t: "push", seq, channel: spelled, payload }), about);
       }
+    };
+    /** A numbered push as one device reads it. */
+    const pushFor = (
+      client: Client,
+      entry: JournalEntry,
+      terminalSteps: ReturnType<typeof terminalStepFrames>,
+      name: string | undefined,
+    ): string =>
+      phoneNamedPush(
+        client,
+        entry.channel,
+        terminalSteps(
+          cardPushFor(
+            entry,
+            client.spelling,
+            client.cardReads,
+            client.sharedCards,
+            client.actionReads,
+            client.unreadLook,
+          ),
+          client.spelling,
+          terminalReadsOf(client),
+        ),
+        name,
+      );
+    let cardDeltas = new CardDeltas();
+    /**
+     * The changed cards alone, for a view that reads them and was sent the
+     * card push they change; undefined where it gets the whole list: its
+     * first card push, one written under another name of this computer, or
+     * one that would leave more waiting than the whole list, which replaces
+     * every card push still waiting.
+     */
+    const changedCardsFor = (
+      client: Client,
+      change: CardChange,
+      wholeBytes: number,
+      terminalSteps: ReturnType<typeof terminalStepFrames>,
+      name: string | undefined,
+    ): string | undefined => {
+      const { sentCards } = client;
+      if (!listsChange(client.changes, CARDS_DELTA_CHANGE)) return undefined;
+      if (sentCards?.seq !== change.baseSeq || (client.phone && sentCards.name !== name))
+        return undefined;
+      const text = cardsDeltaFrame(
+        change,
+        pushFor(client, change.upserts, terminalSteps, name),
+        client.spelling,
+      );
+      if (text === undefined) return undefined;
+      const waiting = client.out.waitingPushes(WHOLE_LISTS.get("inf:cards") ?? new Set());
+      return waiting + Buffer.byteLength(text) < wholeBytes ? text : undefined;
     };
     // Never throws into the core's emit. A push that cannot be written would
     // leave every device with a hole it cannot see, so they all start over.
@@ -659,43 +657,43 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
           channel === "inf:event" && changesFeed(payload as FmEvent)
             ? ({ changesFeed: true } as const)
             : {};
+        const cards = channel === "inf:cards" ? cardDeltas.next(payload) : undefined;
         const entry = journal.record(
-          (seq) => JSON.stringify({ t: "push", seq, channel, payload, ...stamp }),
+          cards?.frame ?? ((seq) => JSON.stringify({ t: "push", seq, channel, payload, ...stamp })),
           channel,
           devices.any() || (browsers?.any() ?? false),
         );
         // A whole list pushed is what a reload would read of it now.
         const read = WHOLE_LIST_READS[channel];
         if (read) reloadWeights.set(read, entry.bytes);
+        const change = cards?.change();
         const terminalSteps = terminalStepFrames(entry, { payload, ...stamp });
+        const changedSteps =
+          change && terminalStepFrames(change.upserts, { payload: change.cards });
         const encoded = encodedOnce();
-        for (const client of clients)
-          if (client.welcomed && client.role === "view")
-            send(
-              client,
-              phoneNamedPush(
-                client,
-                channel,
-                terminalSteps(
-                  cardPushFor(
-                    entry,
-                    client.spelling,
-                    client.cardReads,
-                    client.sharedCards,
-                    client.actionReads,
-                    client.unreadLook,
-                  ),
-                  client.spelling,
-                  terminalReadsOf(client),
-                ),
-                homeName(),
-              ),
-              { seq: entry.seq, channel, spelling: client.spelling },
-              encoded,
-            );
+        const name = homeName();
+        for (const client of clients) {
+          if (!client.welcomed || client.role !== "view") continue;
+          const changed =
+            change && changedSteps
+              ? changedCardsFor(client, change, entry.bytes, changedSteps, name)
+              : undefined;
+          send(
+            client,
+            changed ?? pushFor(client, entry, terminalSteps, name),
+            {
+              seq: entry.seq,
+              channel: changed === undefined ? channel : CARDS_DELTA_CHANNEL,
+              spelling: client.spelling,
+            },
+            encoded,
+          );
+          if (cards) client.sentCards = { seq: entry.seq, name };
+        }
       } catch (error) {
         onProblem(`could not send ${channel}: ${(error as Error).message}`);
         journal = new EventJournal(options.journal ?? DEFAULT_JOURNAL_LIMITS);
+        cardDeltas = new CardDeltas();
         for (const client of clients) cut(client, CONNECTION_CLOSE.behind, "behind");
       }
     });
@@ -759,6 +757,9 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
         },
         get phone() {
           return client.phone === true;
+        },
+        get device() {
+          return client.device === LOCAL_DEVICE ? undefined : client.device.id;
         },
         get browser() {
           return client.browser ? client.device.id : undefined;
@@ -840,46 +841,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
       client.appVersion = hello.appVersion;
       client.changes = hello.changes;
       client.unreadLook = unreadLook(hello);
-      client.cardReads = {
-        updates:
-          isPhoneSystem(hello.system) || readsSeenUpdate(hello.protocolVersion, hello.changes),
-        ended: isPhoneSystem(hello.system) || readsEndedCards(hello.protocolVersion, hello.changes),
-        // A view that has typed notes draws them, a phone that lists them included; one without reads plain lines.
-        annotations: viewHas(hello, "card-annotations"),
-        // An older desktop reads a card strictly; a phone ignores the field and draws no Save.
-        files: isPhoneSystem(hello.system) || viewHas(hello, "card-files"),
-        // An older desktop reads a card's file strictly; a phone ignores the origin.
-        fileOrigins: isPhoneSystem(hello.system) || listsChange(hello.changes, MERGE_CARD_FILES),
-        // An older desktop reads a card's file strictly; a phone ignores the kind.
-        fileKinds: isPhoneSystem(hello.system) || listsChange(hello.changes, CARD_FILE_KIND),
-        // A view without the command's mark, the phone included, gets the line without it.
-        through: viewHas(hello, "from-the-command"),
-        // A view from before the voice's presses reads the mark as the command's alone.
-        throughVoice: listsChange(hello.changes, CARD_VOICE_PRESSES),
-        // An older desktop or phone reads answers strictly: a view gets the mark once its hello lists it.
-        skipped: listsChange(hello.changes, CARD_ANSWER_SKIPPED),
-        // A view that draws no place, the phone included, reads each such note as a line of words.
-        places: listsChange(hello.changes, CARD_NOTE_PLACES),
-        // An older desktop reads a card strictly; a phone ignores the lists until it answers them.
-        liveReads: isPhoneSystem(hello.system) || listsChange(hello.changes, CARD_LIVE_READS),
-        // An older view reads who answers as a closed set, or draws a plain field beside a masked one.
-        answeredByCrewmate: listsChange(hello.changes, CARD_ANSWERED_BY_CREWMATE),
-        // An older desktop reads a thread line strictly; a phone gets the pictures once it lists them.
-        sent: listsChange(hello.changes, SENT_PICTURES),
-        sentFiles: listsChange(hello.changes, SENT_FILES),
-        // A view that words no thread line's fact, the phone included, reads it in this home's language.
-        lineSaid: listsChange(hello.changes, THREAD_LINE_SAID),
-        // An older desktop reads a change link strictly, so it reads its English label alone.
-        revisionSaid: listsChange(hello.changes, REVISION_LINK_SAID),
-        planSteps: listsChange(hello.changes, PLAN_STEPS_IN_BODY),
-        fseventsd: listsChange(hello.changes, FSEVENTSD_RESOURCE_READING),
-        fseventsdAutomatic: listsChange(hello.changes, FSEVENTSD_AUTO_RESTART),
-        modelEffort:
-          isPhoneSystem(hello.system) || listsChange(hello.changes, FIRSTMATE_CARD_EFFORT),
-        askedReplied: isPhoneSystem(hello.system) || listsChange(hello.changes, CARD_ASKED_REPLIED),
-        // An older desktop reads a card strictly; a phone ignores the mark.
-        appNote: isPhoneSystem(hello.system) || listsChange(hello.changes, CARD_APP_NOTE),
-      };
+      client.cardReads = cardReadsFor(hello);
       client.sharedCards =
         isPhoneSystem(hello.system) || readsSharedCards(hello.protocolVersion, hello.changes);
       client.actionReads = actionReadsFor(hello);
@@ -889,6 +851,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
       // From the welcome on, a long frame goes as parts to a device that reads them.
       client.out.parts = readsFrameParts(hello.protocolVersion, hello.changes);
       client.out.callsBetween = readsCallBetweenParts(hello.protocolVersion, hello.changes);
+      client.out.clicksBetween = readsAnswersBetweenParts(hello.protocolVersion, hello.changes);
       if (phone) client.out.longestPart = PHONE_PART_BYTES;
       // A view changes things across majors its floor allows; work only on this home's own.
       // A computer viewing from before the floor (its hello says none) reads closed lists
@@ -969,30 +932,20 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
         }),
       );
       const { spelling } = client;
-      for (const { entry, replaced } of missed ?? [])
+      for (const { entry, replaced, by } of missed ?? []) {
         sendCatchUp(
           client,
           replaced
-            ? replacedFrame(entry.seq, channelIn(REPLACED_PUSH_CHANNEL, client.spelling))
-            : phoneNamedPush(
-                client,
-                entry.channel,
-                terminalStepFrames(entry)(
-                  cardPushFor(
-                    entry,
-                    client.spelling,
-                    client.cardReads,
-                    client.sharedCards,
-                    client.actionReads,
-                    client.unreadLook,
-                  ),
-                  client.spelling,
-                  terminalReadsOf(client),
-                ),
-                name,
-              ),
+            ? replacedFrame(
+                entry.seq,
+                channelIn(REPLACED_PUSH_CHANNEL, client.spelling),
+                client.out.clicksBetween ? by : undefined,
+              )
+            : pushFor(client, entry, terminalStepFrames(entry), name),
           { seq: entry.seq, channel: replaced ? REPLACED_PUSH_CHANNEL : entry.channel, spelling },
         );
+        if (!replaced && entry.channel === "inf:cards") client.sentCards = { seq: entry.seq, name };
+      }
       client.welcomed = true;
       if (client.catchUp && !client.catchUp.waiting) settleCatchUp(client);
       if (client.local) return; // The local door is not a paired device.
@@ -1038,6 +991,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
       weigh,
       viewerOf,
       homeName,
+      outcomes,
     };
     const answer = (client: Client, asked: Extract<ClientFrame, { t: "invoke" }>) =>
       answerRequest(client, asked, requestSeams);
@@ -1129,6 +1083,8 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
       };
       clients.add(client);
       if (!viaDoor && !known.holds(device.id)) cut(client, CONNECTION_CLOSE.unpaired, "unpaired");
+      // Times the round trip while the link is empty (docs/connection.md, "Pacing and liveness").
+      if (ws.extensions) client.out.mark();
       ws.on("close", () => {
         clients.delete(client);
         client.catchUp?.gone();
@@ -1206,6 +1162,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
         else if (frame.t === "leave") leave(client);
         else if (frame.t === "shown") client.catchUp?.shown(frame.ms);
         else if (frame.t === "stage") holdStaged(client, client.role === "view", frame);
+        else if (frame.t === "outcome") answerOutcome(client, frame, requestSeams);
         else if (frame.t === "result") {
           // The answer to something the home asked; one it did not ask is ignored.
           const waiting = client.asked.get(Number(frame.id));
@@ -1214,6 +1171,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
           if (frame.ok) waiting.resolve(frame.value);
           // A computer's person has not said yes, or said Not now (`local-yes`).
           else if (frame.refusal) waiting.reject(new LocalYesRefusal(frame.refusal));
+          else if (frame.notOpen) waiting.reject(new ConversationNotOpenError());
           else waiting.reject(new Error(frame.error));
         } else void answer(client, frame);
       });
@@ -1296,12 +1254,13 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
       );
     };
 
-    // The captain's own command on the door's listener: by the door's key
+    // The person's own commands on the door's listener: by the door's key
     // alone, as an upgrade is, and never from a web page.
     const command = (
       request: IncomingMessage,
       response: ServerResponse,
       door: { open: OpenLocalDoor | null },
+      serve: NonNullable<ConnectionOptions["command"]>,
     ) => {
       const refuse = (status: number, words: string) => {
         request.resume();
@@ -1317,7 +1276,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
           401,
           "This key opens nothing now: Infinitary started again since it was read.",
         );
-      options.command?.(request, response);
+      serve(request, response);
     };
 
     const bind = (
@@ -1335,7 +1294,10 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
         ...(door ? {} : { remoteServers, remoteSockets }),
         request: (request, response) => {
           const path = new URL(request.url ?? "/", "https://home").pathname;
-          if (door && path === COMMAND_PATH && options.command) command(request, response, door);
+          if (door && path === COMMAND_PATH && options.command)
+            command(request, response, door, options.command);
+          else if (door && path === TAILSCALE_COMMAND_PATH && options.tailscale)
+            command(request, response, door, options.tailscale);
           else if (!door && path === PAIR_PATH) void pair(request, response);
           else if (!door && path === FETCH_APP_PATH) void fetchApp(request, response);
           else if (!door && path === FETCH_SOURCE_PATH) void fetchSource(request, response);
@@ -1494,82 +1456,6 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
     return started;
   }
 
-  /**
-   * More than `maxBufferedBytes` waits to reach it, here and in the socket. The
-   * one order in the outbox counts for at most the half pacing leaves it: it may
-   * be a whole frame, past the limit, as the personal set is. Answers to its own
-   * requests waiting here count for nothing: a cut only has it ask them again,
-   * so a view that reads everything again on each reconnect, as a window on a
-   * long record does, would be cut over and over. Pushes, live frames and
-   * orders still count, and the heartbeat still cuts a device that goes silent.
-   */
-  function behind(client: Client): boolean {
-    const order = client.out.waitingOrder;
-    const room = Math.min(order, maxBufferedBytes - pacing.aheadBytes);
-    const answers = client.out.waitingAnswers;
-    return (
-      client.ws.bufferedAmount + client.out.waiting - answers - order + room > maxBufferedBytes
-    );
-  }
-
-  /** Who a cut's words name: the local door's client, or a connection's role and the device's kind. */
-  function whoIs(client: Client): string {
-    // i18n-exempt: the home's log words, which only a developer reads
-    return client.local
-      ? "a local client"
-      : `${client.role ? `a ${client.role}` : "an unwelcomed"} connection from ${DEVICE_WORDS[client.device.kind]}`;
-  }
-
-  /** What waited for a client cut as behind, so the home's log names what filled it. */
-  function behindWords(client: Client): string {
-    const by = client.out.waitingByKind();
-    const parts = Object.entries(by)
-      .filter(([, bytes]) => bytes > 0)
-      .map(([kind, bytes]) => `${kind} ${mebibytes(bytes)}`);
-    // i18n-exempt: the home's log line, which only a developer reads
-    return `${mebibytes(client.ws.bufferedAmount)} in its socket and ${mebibytes(client.out.waiting)} in its outbox (${parts.join(", ") || "nothing"}), past ${mebibytes(maxBufferedBytes)}`;
-  }
-
-  function cut(client: Client, code: number, reason: string) {
-    if (client.closing) return;
-    // i18n-exempt: the home's log line, which only a developer reads
-    if (code === CONNECTION_CLOSE.behind)
-      onProblem(`cut ${whoIs(client)} as behind: ${behindWords(client)}`);
-    client.closing = true;
-    // The work run is what removes what Infinitary set up on a computer, so
-    // only its hearing ends the wait for its next dial.
-    const heard =
-      code === CONNECTION_CLOSE.unpaired && client.role === "work"
-        ? () => devices.heardRemoval?.(client.device.id)
-        : undefined;
-    const notice = controlOff.noticeFor(code, listsChange(client.changes, REMOVAL_NOTICE_CHANGE));
-    if (notice && client.welcomed && client.ws.readyState === WebSocket.OPEN) {
-      // A phone's socket loses a close that arrives while its own send is
-      // still going, as a read answering the frame before it, and then hears
-      // a lost connection; a frame ahead of the close it always reads. So it
-      // is told first, and the close waits for it to close itself.
-      client.out.last(JSON.stringify({ t: notice }));
-      // A computer's link closes with no code on reading the frame, often
-      // before it answers for it; its other closes name a code.
-      if (heard)
-        client.ws.once(
-          "close",
-          (closed: number) => (closed === 1005 || closed === code) && heard(),
-        );
-      client.out.whenAnswered((answered) => {
-        if (!answered) return;
-        heard?.();
-        const late = setTimeout(() => client.ws.close(code, reason), removalGraceMs);
-        late.unref();
-        client.ws.once("close", () => clearTimeout(late));
-      });
-      return;
-    }
-    // A close frame echoed back is heard; a lost one closes as 1006.
-    if (heard) client.ws.once("close", (echoed: number) => echoed === code && heard());
-    client.ws.close(code, reason);
-  }
-
   async function stop(code: number) {
     const ending = run;
     run = null;
@@ -1637,6 +1523,7 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
 
   return {
     listening: listeningNow,
+    ...contacts.watching,
     localDoor: () => run?.local?.door.address ?? null,
     runningVersions: () => {
       const versions = new Map<string, RunningDeviceVersion>();
@@ -1676,13 +1563,27 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
       // refused, and its sender keeps what it carried. A secret's order is framed only as it goes.
       const bytes = text === undefined ? 0 : Buffer.byteLength(text, "utf8");
       if (bytes > CONNECTION_MAX_FRAME_BYTES) return Promise.reject(new OrderTooLongError(bytes));
-      return new Promise((resolve, reject) => {
+      return new Promise((answered, failed) => {
+        const limitMs = orderLimitMs(channel);
+        const limit = setTimeout(() => {
+          client.asked.delete(id);
+          failed(new OrderUnansweredError(options.deviceName?.(deviceId) ?? deviceId, limitMs));
+        }, limitMs);
+        limit.unref?.();
+        const resolve = (value: unknown) => {
+          clearTimeout(limit);
+          answered(value);
+        };
+        const reject = (error: Error) => {
+          clearTimeout(limit);
+          failed(error);
+        };
         client.asked.set(id, { resolve, reject });
         // An order waits its turn for room rather than piling up behind the
         // others (docs/connection.md, "Pacing and liveness"): many tasks
         // starting at once each send a piece of a file, and together they
         // would pass `maxBufferedBytes` and cut a connection that works.
-        client.out.whenClear(() => {
+        client.out.whenOrderRoom(() => {
           if (!client.asked.has(id)) return;
           if (behind(client)) {
             client.asked.delete(id);
@@ -1711,12 +1612,8 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
           if (client.out.sendSecretOrder(bytes, sent)) return;
           client.asked.delete(id);
           reject(new Error("A credential's order is longer than SECRET_ORDER_MAX_BYTES."));
-        });
+        }, askOptions?.secret === true);
       });
-    },
-    onWorkDevice: (listener) => {
-      workListeners.add(listener);
-      return () => workListeners.delete(listener);
     },
     viewSupports: (device, change) =>
       windowAsked
@@ -1726,27 +1623,6 @@ export function startConnection(options: ConnectionOptions): HomeConnection {
       windowAsked
         .sendTo(run?.clients, [device, "", null, change])
         .some(({ access, phone }) => access === "full" && phone),
-    onViewDevice: (listener) => {
-      viewListeners.add(listener);
-      return () => viewListeners.delete(listener);
-    },
-    onWorkVersion: (listener) => {
-      versionListeners.add(listener);
-      return () => versionListeners.delete(listener);
-    },
-    welcomedNow: () => ({
-      versions: [...toldVersions],
-      work: [...toldWork],
-      views: [...toldViews],
-    }),
-    onAppSent: (listener) => {
-      sentListeners.add(listener);
-      return () => sentListeners.delete(listener);
-    },
-    onListening: (listener) => {
-      listeningListeners.add(listener);
-      return () => listeningListeners.delete(listener);
-    },
     hold: (why) => {
       moving = why;
     },

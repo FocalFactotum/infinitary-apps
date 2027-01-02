@@ -13,7 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { plainProblem } from "@shared/plainProblem";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { appPathsFor } from "../paths";
 import * as gitCommands from "./git";
@@ -41,6 +41,9 @@ vi.mock("../utilityQos", async (importOriginal) =>
   (await import("../../../tests/helpers/unclampedQos")).unclampedQos(importOriginal),
 );
 afterEach(() => vi.restoreAllMocks());
+// A local merge leaves the app's cleanup of the project running, and the
+// file's end removes the folders, so it waits for that cleanup first.
+afterAll(gitCommands.cleanupsSettled);
 
 const git = gitCommands.git;
 
@@ -237,6 +240,22 @@ describe.each([
     await smudge(dir, "exit 1");
 
     await expect(land()).rejects.toThrow("could not be put back as it was");
+  });
+
+  it("refuses a project filter that fails with git's own reason, never a conflict", async () => {
+    const { dir, land } = await project(mainMoved, 0);
+    await smudge(dir, failsOnChange);
+
+    const refused = await land().then(
+      () => "",
+      (caught: Error) => caught.message,
+    );
+    // Git versions name the failure by the filter's name or by its command; either is its own reason.
+    expect(refused).toMatch(/: (fatal|error): .*filter .*failed/);
+    expect(refused).not.toMatch(/conflict/i);
+    expect(plainProblem(refused)).toBe(
+      "git could not merge it into your project, which was left as it was - your first mate has git's reason",
+    );
   });
 
   it.each([

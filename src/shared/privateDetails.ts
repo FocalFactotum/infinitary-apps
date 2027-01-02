@@ -1,6 +1,19 @@
 import type { PrivateDetailKind } from "./cardLinks";
 import { KEY_FORMATS } from "./keyFormats";
 import { namedValues } from "./namedValues.ts";
+import {
+  EMAIL_NAME,
+  LETTER,
+  LOCAL_SUFFIX,
+  ON_SCREEN_HINT,
+  ON_SCREEN_PATTERNS,
+  type OnScreenKind,
+  type RunPattern,
+  runPattern,
+  SCREEN_EMAIL_RUNS,
+  V6_SHORT_RUNS,
+  WHOLE_ADDRESSES,
+} from "./screenPatterns.ts";
 import { plainQuotes } from "./searchText";
 import { AFTER_CODE, TERMINAL_CODE } from "./writtenCodes.ts";
 
@@ -17,31 +30,43 @@ import { AFTER_CODE, TERMINAL_CODE } from "./writtenCodes.ts";
  * card's page read the same patterns.
  */
 
-const LETTER = String.raw`\p{L}\p{N}`;
 const SEGMENT = `[${LETTER}_.@+%-]+`;
-/** A path never ends on the period or comma that ends its sentence. */
-const NO_SENTENCE_END = "(?<![.,;:!?])";
-/** A colon and one slash inside a web address: in its query, before its path, or where a tool dropped a slash. */
-const IN_ADDRESS = String.raw`(?:\bhttps?:|\w://[^\s"'<>\x60]*)`;
 /** Stands for each character of a terminal's color code while paths are read (`asPathsRead`). No name holds one. */
 const COLOR = "\\x00";
+/**
+ * While paths are read, a colon or a color code that a web address holds after its `://`, right before a slash or a
+ * `~`, stands as one of these (`markAddresses`). Every path pattern reads them as a colon and a color code, through
+ * `COLONS` and `COLORS`, except that no path starts after one (`AFTER_MARK`). Marked once in a pass over the text, an
+ * address costs no pattern a look back to its word's start from each of its colons, which takes time growing with
+ * the square of a long word's length.
+ */
+const ADDRESS_COLON = "\\x01";
+const ADDRESS_COLOR = "\\x02";
+/** A colon, or a color code's character, in a character class of a path pattern. */
+const COLONS = `:${ADDRESS_COLON}`;
+const COLORS = `${COLOR}${ADDRESS_COLOR}`;
+/** A path never ends on the period or comma that ends its sentence. */
+const NO_SENTENCE_END = `(?<![.,;${COLONS}!?])`;
 /** A script's pattern, as in `{ dark:/night/.test(name) }`, is no path. */
 const SCRIPT_PATTERN = String.raw`/[^/\s]+/[a-z]*\.(?:test|exec)\(`;
+/** A home folder's start, the one path that starts inside a web address. */
+const HOME_START = `(?:~|/Users|/home)/[${LETTER}_]`;
 /**
  * A path right after a terminal's color code, or after a colon: a label's (`Log:/Users/sam`), a computer's
  * (`studio:/Users/sam`) or the one before each next folder of a list such as PATH. Inside a web address, whose port a
- * tool may print in bold, only a home folder starts one.
+ * tool may print in bold, only a home folder starts one: right after `http:` or `https:` here, and after any later
+ * colon or color code, which `markAddresses` marks.
  */
-const AFTER_MARK = `(?<=[:${COLOR}])(?=[~/])(?!${SCRIPT_PATTERN})(?:(?<!${IN_ADDRESS})|(?=(?:~|/Users|/home)/[${LETTER}_]))`;
+const AFTER_MARK = `(?<=[:${COLOR}])(?=[~/])(?!${SCRIPT_PATTERN})(?:(?<!\\bhttps?:)|(?=${HOME_START}))`;
 /** Where a path may start: never inside an address, nor after a unit's sign (`20°/s`). */
-const PATH_START = `(?:(?<![${LETTER}_:/.~%°×${COLOR}-])|${AFTER_MARK})`;
+const PATH_START = `(?:(?<![${LETTER}_${COLONS}/.~%°×${COLORS}-])|${AFTER_MARK})`;
 const HOME = `${PATH_START}~/`;
 /**
  * A color code inside a path, as a tool prints a folder and its file in two colors. One beside a space or a sentence's
  * sign is where the path's own color ends, and the path with it.
  */
 const colorInside = (separator: string) =>
-  `(?<!\\s)${COLOR}+(?=[_.@+%#$=-]*[${LETTER}]|${separator})`;
+  `(?<!\\s)[${COLORS}]+(?=[_.@+%#$=-]*[${LETTER}]|${separator})`;
 
 const oneOf = (...patterns: string[]) => `(?:${patterns.join("|")})`;
 
@@ -78,7 +103,7 @@ function pathNames(
     brackets,
     openBracket,
     `[!…\\p{Pe}](?:${goesOn}|(?=${one}))`,
-    `(?<![\\s${characters}])[,;:'’·–—]${goesOn}`,
+    `(?<![\\s${characters}])[,;${COLONS}'’·–—]${goesOn}`,
     afterBackslash,
   );
   // A later word holds a letter or a number, or is a sign that joins two words of a name ("Fish & Chips"). An option's
@@ -90,7 +115,7 @@ function pathNames(
   const lastSign = oneOf(
     color,
     `(?!${ends})[${LETTER}\\p{M}_.@+%=#$^~-]`,
-    `[&,*](?!${HOME}|[A-Za-z]:[\\\\/])(?=[${LETTER}])`,
+    `[&,*](?!${HOME}|[A-Za-z][${COLONS}][\\\\/])(?=[${LETTER}])`,
     `\\*(?=\\.[${LETTER}])`,
     `\\p{Ps}[^\\p{Ps}\\p{Pe}${characters}\\s"\`<>|]*\\p{Pe}`,
     `(?:${openBracket}|[…\\p{Pe}])(?=[${LETTER}])`,
@@ -129,7 +154,7 @@ const SHARE_HOST = `[${LETTER}][${LETTER}_.$@-]+`;
 const sharePath = (slash: string) =>
   `(?<![${LETTER}_\\\\])${slash}${slash}(?:\\?${slash}UNC${slash})?${SHARE_HOST}(?=${slash}(?!\\\\))${BACKSLASH_NAMES.rest}`;
 /** The first name of a path from the root. */
-const FIRST_NAME = `[${LETTER}_.@+%${COLOR}-]+`;
+const FIRST_NAME = `[${LETTER}_.@+%${COLORS}-]+`;
 const COLOR_IN_ADDRESS = /* @__PURE__ */ colorInside("/");
 const SHARE_PATH = /* @__PURE__ */ sharePath("\\\\");
 const DOUBLED_SHARE_PATH = /* @__PURE__ */ sharePath("\\\\\\\\");
@@ -137,17 +162,17 @@ const PATHS = [
   new RegExp(`${PATH_START}~${NAMES.rest}`, "gu"),
   // From the root, two names at least, the first in plain letters: `f(x)/g(x)` and `/[a-z]+/g` are no paths.
   new RegExp(
-    `(?:${PATH_START}|(?<=\\bfile://[${LETTER}.-]*))(?=/${FIRST_NAME}(?: ${FIRST_NAME})*/)${NAMES.folder}${NAMES.rest}`,
+    `(?:${PATH_START}|(?<=\\bfile[${COLONS}]//[${LETTER}.-]*))(?=/${FIRST_NAME}(?: ${FIRST_NAME})*/)${NAMES.folder}${NAMES.rest}`,
     "gu",
   ),
   // A bracket at the end is the sentence's; the pattern above takes one that closes inside the path.
   new RegExp(
-    `\\b(?:file:///?|(?:smb|cifs|afp|nfs)://)(?:[^\\s"'<>\`${COLOR}]|${COLOR_IN_ADDRESS})+(?<![.,;:!?)\\]}])`,
+    `\\b(?:file[${COLONS}]///?|(?:smb|cifs|afp|nfs)[${COLONS}]//)(?:[^\\s"'<>\`${COLORS}]|${COLOR_IN_ADDRESS})+(?<![.,;${COLONS}!?)\\]}])`,
     "gu",
   ),
   new RegExp(`\\b[A-Za-z]:(?=\\\\)(?:${BACKSLASH_NAMES.rest}|\\\\)`, "gu"),
   new RegExp(
-    `\\b[A-Za-z]:${AFTER_MARK}(?:(?=/+[${LETTER}_.~$%@${COLOR}])${FORWARD_NAMES.rest}|/${WORD_ENDS})`,
+    `\\b[A-Za-z]:${AFTER_MARK}(?:(?=/+[${LETTER}_.~$%@${COLORS}])${FORWARD_NAMES.rest}|/${WORD_ENDS})`,
     "gu",
   ),
   new RegExp(SHARE_PATH, "gu"),
@@ -172,47 +197,19 @@ export const PUBLISHED_HOME_PATHS = {
   ],
   short: [new RegExp(`(?<![${LETTER}_.@}$~/-])~/${SEGMENT}`, "gu")],
 } as const;
-/** The characters of an email's name, before its @. */
-const EMAIL_NAME = `[${LETTER}._%+-]`;
 const EMAIL = String.raw`${EMAIL_NAME}+@[${LETTER}.-]+\.\p{L}{2,}`;
-// An octet may carry leading zeros (`192.168.01.20`), as people and some tools write it.
-const OCTET = String.raw`(?:25[0-5]|2[0-4]\d|[01]?\d?\d)`;
-// An IPv6 address stands apart from words: no letter, digit or underscore touches it, so code such as `std::fs` or a
-// style rule's `a::before` is never one. One colon after a word may lead it, as in `addr:fe80::1`; two never do.
-const V6_BEFORE = String.raw`(?:(?<![\p{L}\p{N}_:])|(?<=[\p{L}\p{N}_]:)|${AFTER_CODE})`;
-// A colon may end the sentence's clause after one ("answered on fe80::1: done"), never continue its groups.
-const V6_AFTER = String.raw`(?![\p{L}\p{N}_]|:[\p{L}\p{N}_:])`;
-/** IPv6 groups on either side of the `::` that leaves an address's zeros out. */
-const V6_GROUPS = "[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*";
-const V6_SHORT = `${V6_BEFORE}${V6_GROUPS}::(?:${V6_GROUPS})?${V6_AFTER}`;
-/** Network addresses written as numbers: IPv4, IPv6 with all eight groups and IPv6 written short. */
-const WHOLE_ADDRESSES = [
-  new RegExp(String.raw`(?<![\d.])${OCTET}(?:\.${OCTET}){3}(?![\d.]*\d)`, "gu"),
-  new RegExp(`${V6_BEFORE}(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}${V6_AFTER}`, "gu"),
-];
-const NUMBERED_ADDRESSES = [...WHOLE_ADDRESSES, new RegExp(V6_SHORT, "gu")];
 /**
  * A computer's name on the local network, such as `studio-mac.local`: an address by name, a computer name on screen.
  * It may hold an underscore, as some computers' names and a key's form (`ghp_…`) do.
  */
 const LOCAL_LABELS = String.raw`[${LETTER}_-]+(?:\.[${LETTER}_-]+)*`;
 const LOCAL_NAMES = String.raw`\b${LOCAL_LABELS}\.(?:local|lan|internal|home\.arpa)\b`;
-// The name ends where no letter, hyphen or further label follows; a sentence's period may.
-const LOCAL_SUFFIX = String.raw`\.(?:local|lan|internal|home\.arpa)(?![${LETTER}-]|\.[${LETTER}])`;
 /**
  * A network share's path written with slashes, as in `//nas/team/notes.md`. A computer's name with any other dot is a
  * web address without its scheme (`//cdn.example.com/app.js`).
  */
 const SLASHED_SHARES = new RegExp(
-  `(?<![${LETTER}_:/.~%°×+-])//(?:[${LETTER}_.-]+@)?(?:[${LETTER}][${LETTER}_$-]+(?:${LOCAL_SUFFIX})?|(?:\\d{1,3}\\.){3}\\d{1,3})(?=/[${LETTER}_.$])${FORWARD_NAMES.rest}`,
-  "gu",
-);
-/**
- * An email whose domain is no local network's name: `sam@studio-mac.local` is a user name on a computer, which the
- * screen leaves drawn (`SSH_ADDRESS`).
- */
-const SCREEN_EMAIL = new RegExp(
-  String.raw`[${LETTER}._%+-]+@(?![${LETTER}.-]*${LOCAL_SUFFIX})[${LETTER}.-]+\.\p{L}{2,}`,
+  `(?<![${LETTER}_${COLONS}/.~%°×+-])//(?:[${LETTER}_.-]+@)?(?:[${LETTER}][${LETTER}_$-]+(?:${LOCAL_SUFFIX})?|(?:\\d{1,3}\\.){3}\\d{1,3})(?=/[${LETTER}_.$])${FORWARD_NAMES.rest}`,
   "gu",
 );
 /**
@@ -250,21 +247,6 @@ function findAll<K extends string>(text: string, kind: K, patterns: readonly Reg
   );
 }
 
-/**
- * A pattern read the way `findAll` reads one, from each place in turn, that reads a whole run of characters, such as
- * an email's name up to its @: from `starts`, the places where `pattern` may begin, it reads as far as `reach` goes.
- * Where it finds nothing it finds nothing from any later place `reach` covers, since that place reads part of the
- * same run, so the search goes on after the run. The finds are `findAll`'s; read from every place, a run of n
- * characters with no match, such as a long word of encoded text, takes time that grows with n squared.
- */
-export type RunPattern = { pattern: RegExp; starts: RegExp; reach: RegExp };
-
-const runPattern = (pattern: string, starts: string, reach: string): RunPattern => ({
-  pattern: new RegExp(pattern, "uy"),
-  starts: new RegExp(starts, "gu"),
-  reach: new RegExp(reach, "uy"),
-});
-
 export function findRuns<K extends string>(
   text: string,
   kind: K,
@@ -296,15 +278,10 @@ const LOCAL_NAME_RUNS = /* @__PURE__ */ runPattern(
   String.raw`\b(?=[${LETTER}_-])`,
   LOCAL_LABELS,
 );
-/** An IPv6 address may begin after a colon that follows a word (`addr:fe80::1`), so after each of its groups too. */
-const V6_SHORT_RUNS = /* @__PURE__ */ runPattern(
-  V6_SHORT,
-  `${V6_BEFORE}(?=[0-9A-Fa-f])`,
-  V6_GROUPS,
-);
-/** The patterns the finder reads run by run. */
+/** The patterns read run by run, by the finder and by the screen (`ON_SCREEN_PATTERNS`). */
 export const RUN_PATTERNS = {
   email: EMAIL_RUNS,
+  screenEmail: SCREEN_EMAIL_RUNS,
   localName: LOCAL_NAME_RUNS,
   shortIpv6: V6_SHORT_RUNS,
 };
@@ -317,40 +294,72 @@ const TERMINAL_CODES = /* @__PURE__ */ new RegExp(TERMINAL_CODE, "g");
 const WRITTEN_BREAKS =
   /(?:\\+[nrt])+(?=~?\\*\/|[A-Za-z]:[\\/]|(?:file|smb|cifs|afp|nfs):\\*\/)|(?<!\\)(?:\\[nrt])+(?=\\\\)/g;
 
+/** A web address from the letter before its `://` to the end of its word, where a quote or a bracket of HTML ends it. */
+const WEB_ADDRESSES = /\w:\/\/[^\s"'<>`]*/g;
+/** A colon or color code before a slash or `~`, where only a home folder starts a path inside a web address. */
+const ADDRESS_MARKS = /* @__PURE__ */ new RegExp(`[:${COLOR}](?=[~/])(?!${HOME_START})`, "gu");
+
+/**
+ * `read` with each colon and color code a web address holds after its `://`, before a slash or a `~` that starts no
+ * home folder, as `ADDRESS_COLON` and `ADDRESS_COLOR`. A character of either kind the text held itself becomes one no
+ * pattern names, so it reads as it did before the marks. The scheme's own colon stays, as `AFTER_MARK` reads
+ * `http:` and `https:` itself, and any other address may start right after it, as in `x://`.
+ */
+function markAddresses(read: string): string {
+  const own = read.replaceAll("\x01", "\x03").replaceAll("\x02", "\x03");
+  if (!own.includes("://")) return own;
+  return own.replace(
+    WEB_ADDRESSES,
+    (address) =>
+      address.slice(0, 3) +
+      address.slice(3).replace(ADDRESS_MARKS, (mark) => (mark === ":" ? "\x01" : "\x02")),
+  );
+}
+
 /**
  * `text` as its paths are read, and where a place in it stands in `text`: a color code is `COLOR`s, a written line
  * break is real ones, and a slash JSON writes as `\/` is a plain one. JSON writes every slash of a word that way, so a
  * word that also holds a plain one is a script's pattern (`/^\/api\/orders/`): code a card shows is no path, and stays
- * readable.
+ * readable. Last, the colons of web addresses are marked (`markAddresses`).
  */
-function asPathsRead(text: string): { read: string; place: (at: number) => number } {
+export function asPathsRead(text: string): { read: string; place: (at: number) => number } {
   const coded = text
     .replace(TERMINAL_CODES, (code) => "\x00".repeat(code.length))
     .replace(WRITTEN_BREAKS, (code) => "\n".repeat(code.length));
-  if (!coded.includes("\\/")) return { read: coded, place: (at) => at };
+  if (!coded.includes("\\/")) return { read: markAddresses(coded), place: (at) => at };
   // Where in `read` each backslash left out stood, in order.
   const leftOut: number[] = [];
   const read = coded.replace(/[^\s"'`]+/g, (word, start: number) =>
     /(?<!\\)\//.test(word)
       ? word
       : word.replace(/\\+(?=\/)/g, (run, at: number) => {
-          leftOut.push(...Array<number>(run.length).fill(start + at - leftOut.length));
+          leftOut.push(...new Array<number>(run.length).fill(start + at - leftOut.length));
           return "";
         }),
   );
   return {
-    read,
+    read: markAddresses(read),
+    // Found by halves, as a long word of slashes JSON writes leaves out thousands and holds thousands of finds.
     place: (at) => {
-      const before = leftOut.findIndex((place) => place >= at);
-      return at + (before < 0 ? leftOut.length : before);
+      let low = 0;
+      let high = leftOut.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if ((leftOut[middle] ?? at) < at) low = middle + 1;
+        else high = middle;
+      }
+      return at + low;
     },
   };
 }
 
+/** The patterns of every path, read over `text` as `asPathsRead` gives it. */
+export const PATH_PATTERNS: readonly RegExp[] = /* @__PURE__ */ PATHS.concat(SLASHED_SHARES);
+
 /** Every path in `text`. */
-function findPaths(text: string): Find<"path">[] {
+export function findPaths(text: string): Find<"path">[] {
   const { read, place } = asPathsRead(text);
-  return findAll(read, "path", [...PATHS, SLASHED_SHARES]).map(({ kind, start, end }) => ({
+  return findAll(read, "path", PATH_PATTERNS).map(({ kind, start, end }) => ({
     kind,
     start: place(start),
     end: place(end),
@@ -480,33 +489,7 @@ export class PrivateDetailFinder {
   }
 }
 
-/**
- * The kinds the screen hides (the captain's answer on what counts: "only information that when exposed can be used
- * to affect the user. like email, ip address, keys etc."): names, computer names, user names and folder paths stay
- * drawn, as does a network address by its local name.
- */
-export type OnScreenKind = "email" | "address" | "key";
-
 export type OnScreenDetail = { kind: OnScreenKind; start: number; end: number; text: string };
-
-/**
- * The patterns the screen hides, as `onScreenDetails` reads them, finds that overlap hidden as one; a card's page reads
- * the same sources in its bridge (`FRAME_PRIVATE_SCRIPT`). Paths are not among them,
- * so an email or a key inside a path is hidden while the rest of the path stays drawn.
- */
-export const ON_SCREEN_PATTERNS: ReadonlyArray<{ kind: OnScreenKind; pattern: RegExp }> = [
-  ...Object.values(KEY_FORMATS).map((pattern) => ({ kind: "key" as const, pattern })),
-  { kind: "email", pattern: SCREEN_EMAIL },
-  ...NUMBERED_ADDRESSES.map((pattern) => ({ kind: "address" as const, pattern })),
-];
-
-/**
- * Whether `text` may hold a detail the screen hides: every on-screen pattern needs one of these, so text without
- * any is skipped unread, which keeps a long page's pass short. A test plants a sample of every `KEY_FORMATS` name
- * and every other on-screen kind to hold it to `ON_SCREEN_PATTERNS`.
- */
-export const ON_SCREEN_HINT =
-  /@|\d\.\d|[0-9A-Fa-f]:[0-9A-Fa-f:]|sk-|xai-|gh[opusr]_|github_pat_|glpat-|ATATT|-----BEGIN|AKIA|xox[abprs]-|GOCSPX-|AIza/;
 
 /**
  * The details the screen hides in `text`, in the order they appear, none overlapping. The longest of finds hidden as
@@ -516,7 +499,9 @@ export const ON_SCREEN_HINT =
 export function onScreenDetails(text: string): OnScreenDetail[] {
   if (!ON_SCREEN_HINT.test(text)) return [];
   return joinOverlaps(
-    ON_SCREEN_PATTERNS.flatMap(({ kind, pattern }) => findAll(text, kind, [pattern])),
+    ON_SCREEN_PATTERNS.flatMap(({ kind, pattern, runs }) =>
+      runs ? findRuns(text, kind, runs) : findAll(text, kind, [pattern]),
+    ),
   ).map(({ start, end, finds }) => {
     const { kind } = finds.reduce((a, b) => (b.end - b.start > a.end - a.start ? b : a));
     return { kind, start, end, text: text.slice(start, end) };

@@ -23,9 +23,15 @@ describe("the phone files every part owns", () => {
     ];
     expect(chosen(paths).sort()).toEqual([
       "big-home",
+      "call",
+      "cards-capture",
+      "cards-carried",
+      "cards-form",
+      "cards-keyring",
       "cards-swipe",
       "fold",
       "google",
+      "google-rows",
       "homes",
       "join-activity",
       "join-away",
@@ -36,7 +42,10 @@ describe("the phone files every part owns", () => {
       "push",
       "rest",
       "sample",
+      "settings-community",
+      "settings-items",
       "settings-pages",
+      "subscriptions-manage",
       "tailscale",
       "take-over",
       "talk-compose",
@@ -55,6 +64,16 @@ describe("the phone files every part owns", () => {
       "join-read",
       "rest",
     ]);
+  });
+
+  it("runs the rest part for a change to how a task's saved-fact lines or summary facts are worded", () => {
+    // b4bf6d84824 changed how PhoneWork words a waiting task's status, which the rest part's crew summary compares
+    // with the desktop's words, and its request ran no rest part.
+    for (const path of [
+      "ios/Infinitary/InfinitaryKit/Sources/InfinitaryKit/PhoneWork.swift",
+      "ios/Infinitary/InfinitaryKit/Sources/InfinitaryKit/PhoneTaskFacts.swift",
+    ])
+      expect(chosen([path])).toContain("rest");
   });
 });
 

@@ -2,9 +2,11 @@ import { DECLINE_ACTION_ID } from "@shared/cardLeave";
 import type { Card } from "@shared/cards";
 import { parseServedInput } from "@shared/servedFrame";
 import { describe, expect, it, vi } from "vitest";
+import { heldTools } from "../../../tests/helpers/fakeSession";
 import {
   admissionClock,
   bindDirections,
+  carriedOut,
   crewCard,
   decodeContext,
   directionsIn,
@@ -20,6 +22,7 @@ import {
 import { standingApproval } from "../../../tests/helpers/settleHarness";
 import { seedDelivery } from "../../../tests/helpers/taskDelivery";
 import { asTheCommand } from "../askedFromTheCommand";
+import { SEAT_COMMAND_TOOL_NAME } from "../axi/seatCommands";
 import { STOP_ENDED_APPROVAL } from "../pi/crewTools";
 import { piToolsOf } from "../pi/toolSpec";
 import { CardStore } from "../storage/cardStore";
@@ -36,11 +39,13 @@ fakeClockEachTest();
 
 describe("FirstmateAgent", () => {
   // Intent: the approved sole-detector design adds typed case handling, never direct file or shell reading.
-  it("exposes only orchestration and typed lookup tools, with no direct reading tool", async () => {
+  it("exposes only orchestration, typed lookups and reads of a registered project, with no shell", async () => {
     const { agent, specs, selfSourceDir } = setup();
     await agent.converse("hello");
     expect(decodeContext(agent.buildContextBlock()).self_source).toBe(selfSourceDir);
-    const tools = piToolsOf(specs[0]?.tools ?? []) as unknown as Array<{
+    const tools = piToolsOf(
+      heldTools(specs[0]).filter((tool) => tool.name !== SEAT_COMMAND_TOOL_NAME),
+    ) as unknown as Array<{
       name: string;
       execute: (
         id: string,
@@ -69,9 +74,12 @@ describe("FirstmateAgent", () => {
       // Every client is served it, since it reads only an answer a tool
       // already gave (src/core/session/answerPages.ts), never a file.
       "read_more",
+      // INF-15280: bounded reads of a registered project's folder, as commands.
+      "read_project_file",
       "record_knowledge",
       // INF-14711: it says an answer on a live call and reads nothing.
       "say_on_call",
+      "search_project",
       "settle_task",
       "spawn_crewmate",
       "steer_crewmate",
@@ -134,7 +142,8 @@ describe("FirstmateAgent", () => {
     await agent.converse("switch to light");
     const context = decodeContext(agent.buildContextBlock());
     expect(context.surfaces).toMatchObject({
-      description: "app_change panel and personalize remove act on these ids",
+      description:
+        "infinitary-app-axi change panel and infinitary-app-axi personalize remove act on these ids",
       theme: "dark",
     });
     expect(context.surfaces.panels).toEqual(
@@ -396,7 +405,7 @@ describe("FirstmateAgent", () => {
       }),
     ).rejects.toThrow(
       // Shared cards (INF-2214): the first mate writes on the crewmate's card itself.
-      /write on that card instead of a second one beside it\. Read it with tasks card, then emit_card with id card-t58-1: with its expected_revision to revise it/,
+      /write on that card instead of a second one beside it\. Read it with infinitary-task-axi tasks card, then infinitary-card-axi emit with id card-t58-1: with its expected_revision to revise it/,
     );
     // A second control beside the crewmate's card is refused the same way.
     await expect(
@@ -404,12 +413,12 @@ describe("FirstmateAgent", () => {
         title: "The fix is ready to settle",
         body: "<p>Keep the work for now.</p><ul><li>PR open, CI green.</li></ul>",
         actions: [
-          { id: "keep", label: "Keep", default: true },
-          { id: "discard", label: "Discard" },
+          { id: "keep", label: "Keep", follows: "Its author takes it from here.", default: true },
+          { id: "discard", label: "Discard", follows: "Its author takes it from here." },
         ],
         task_id: "t58",
       }),
-    ).rejects.toThrow(/emit_card with id card-t58-1/);
+    ).rejects.toThrow(/infinitary-card-axi emit with id card-t58-1/);
     expect(supervisor.cards.snapshot()).toHaveLength(1);
   });
 
@@ -463,8 +472,13 @@ describe("FirstmateAgent", () => {
       title: "The thread settings were prototyped, but never built",
       body: "<p>The prototype task closed after the prototype.</p><p>Nothing was built.</p>",
       actions: [
-        { id: "build-now", label: "Build it now", default: true },
-        { id: "leave-it", label: "Leave it" },
+        {
+          id: "build-now",
+          label: "Build it now",
+          follows: "Its author takes it from here.",
+          default: true,
+        },
+        { id: "leave-it", label: "Leave it", follows: "Its author takes it from here." },
       ],
     };
     // Emit and click agree: the decision is refused with its ways out...
@@ -1033,7 +1047,7 @@ describe("FirstmateAgent", () => {
     expect(session.prompts).toHaveLength(2);
     const lines = decodeContext(session.prompts[1] as string).captain_resolutions as string[];
     expect(lines).toEqual([
-      "what the captain did outside this conversation since your last turn (already done; not a request; a card line summarizes the choice and submitted answers; tasks by key carries the full saved report and closing offer):",
+      "what the captain did outside this conversation since your last turn (already done; not a request; a card line summarizes the choice and submitted answers; infinitary-task-axi tasks by key carries the full saved report and closing offer):",
       expect.stringMatching(
         new RegExp(
           `^- card ${courseId} \\(decision\\) "Pick a course" .*: chose "Plot new course", just now$`,
@@ -1089,7 +1103,9 @@ describe("FirstmateAgent", () => {
     expect(lines.slice(2, 33).every((line) => line.includes("carry on (Continue), just now"))).toBe(
       true,
     );
-    expect(lines.at(-1)).toBe("- and 3 more, older; each task's record holds them (tasks by key)");
+    expect(lines.at(-1)).toBe(
+      "- and 3 more, older; each task's record holds them (infinitary-task-axi tasks by key)",
+    );
     session.emitTurnEnd("Noted.");
     session.resolveNextPrompt();
     await tick();
@@ -1151,7 +1167,7 @@ describe("FirstmateAgent", () => {
     expect(session.prompts).toHaveLength(1);
     // A change made in the click's turn carries the click's own wake, never
     // the pending schedule's.
-    const change = specs[0]?.tools.find((tool) => tool.name === "app_change");
+    const change = heldTools(specs[0]).find((tool) => tool.name === "app_change");
     if (!change) throw new Error("Missing app_change");
     await change.run({
       action: "notifications",
@@ -1266,7 +1282,7 @@ describe("FirstmateAgent", () => {
   });
 
   it("a premium click authorizes the fresh attempt with the original goal and failed report", async () => {
-    const { session, supervisor, specs, tasks } = setup({
+    const { session, supervisor, specs, tasks, settings, db } = setup({
       seedTasks: [
         {
           id: "attempt",
@@ -1292,7 +1308,9 @@ describe("FirstmateAgent", () => {
     });
     supervisor.cardActions.act(id, "premium");
     await tick();
-    const tools = piToolsOf(specs[0]?.tools ?? []) as unknown as Array<{
+    const tools = piToolsOf(
+      heldTools(specs[0]).filter((tool) => tool.name !== SEAT_COMMAND_TOOL_NAME),
+    ) as unknown as Array<{
       name: string;
       execute: (
         id: string,
@@ -1305,10 +1323,10 @@ describe("FirstmateAgent", () => {
         title: "Fix the meter",
         goal: "The meter must work",
         user_words: "Try an on demand model",
-        shape: { escalate_from: "attempt", premium_ask: true },
+        shape: { escalate_from: "attempt", premium_ask: true, kind: "fix" },
       });
-    // Recorded at once, started behind the answer (INF-3060).
-    expect(result?.content[0]?.text).toContain("it is starting now");
+    expect(result?.content[0]?.text).toContain("SCR-1 is starting another attempt since");
+    expect(await carriedOut({ settings, db })).toBeUndefined();
     const fresh = tasks.list().find((task) => task.id !== "attempt");
     expect(fresh?.shape).toMatchObject({
       premium_ask: true,
@@ -1324,7 +1342,7 @@ describe("FirstmateAgent", () => {
   });
 
   it("a stronger-model fallback click authorizes the next rung without a premium ask", async () => {
-    const { session, supervisor, specs, tasks } = setup({
+    const { session, supervisor, specs, tasks, settings, db } = setup({
       seedTasks: [
         {
           id: "attempt",
@@ -1345,7 +1363,9 @@ describe("FirstmateAgent", () => {
     });
     supervisor.cardActions.act(id, "stronger");
     await tick();
-    const tools = piToolsOf(specs[0]?.tools ?? []) as unknown as Array<{
+    const tools = piToolsOf(
+      heldTools(specs[0]).filter((tool) => tool.name !== SEAT_COMMAND_TOOL_NAME),
+    ) as unknown as Array<{
       name: string;
       execute: (
         id: string,
@@ -1358,10 +1378,10 @@ describe("FirstmateAgent", () => {
         title: "Fix the meter",
         goal: "The meter must work",
         user_words: "Try a stronger model",
-        shape: { escalate_from: "attempt" },
+        shape: { escalate_from: "attempt", kind: "fix" },
       });
-    // Recorded at once, started behind the answer (INF-3060).
-    expect(result?.content[0]?.text).toContain("it is starting now");
+    expect(result?.content[0]?.text).toContain("SCR-1 is starting another attempt since");
+    expect(await carriedOut({ settings, db })).toBeUndefined();
     const fresh = tasks.list().find((task) => task.id !== "attempt");
     expect(fresh?.shape?.premium_ask).toBeUndefined();
     expect(fresh?.shape?.escalation).toMatchObject({ attempt: 1, floor: "high" });
@@ -1395,7 +1415,9 @@ describe("FirstmateAgent", () => {
     expect(session.thinkingLevels.at(-1)).toBe("low");
     expect(session.prompts[0]).toContain('[fm-op] a script chose "Try an on demand model"');
     expect(agent.buildContextBlock()).not.toContain('chose "Try an on demand model"');
-    const tools = piToolsOf(specs[0]?.tools ?? []) as unknown as Array<{
+    const tools = piToolsOf(
+      heldTools(specs[0]).filter((tool) => tool.name !== SEAT_COMMAND_TOOL_NAME),
+    ) as unknown as Array<{
       name: string;
       execute: (
         id: string,
@@ -1408,7 +1430,7 @@ describe("FirstmateAgent", () => {
         title: "Fix the meter",
         goal: "The meter works",
         user_words: "Try an on demand model",
-        shape: { escalate_from: "attempt", premium_ask: true },
+        shape: { escalate_from: "attempt", premium_ask: true, kind: "fix" },
       });
     expect(result?.content[0]?.text).toContain("Nothing was spawned");
     expect(tasks.list()).toHaveLength(1);
@@ -1491,7 +1513,7 @@ describe("FirstmateAgent", () => {
     expect(session.prompts).toHaveLength(1);
     await agent.converse("switch to the light theme");
     expect(session.steers).toHaveLength(1);
-    const change = specs[0]?.tools.find((tool) => tool.name === "app_change");
+    const change = heldTools(specs[0]).find((tool) => tool.name === "app_change");
     if (!change) throw new Error("Missing app_change");
     const asked = tasks.capture.listAsks().find((ask) => ask.text === "switch to the light theme");
     const outcome = await change.run({
@@ -1570,7 +1592,9 @@ describe("FirstmateAgent", () => {
       "t77",
     );
     await tick();
-    const tools = piToolsOf(specs[0]?.tools ?? []) as unknown as Array<{
+    const tools = piToolsOf(
+      heldTools(specs[0]).filter((tool) => tool.name !== SEAT_COMMAND_TOOL_NAME),
+    ) as unknown as Array<{
       name: string;
       execute: (
         id: string,

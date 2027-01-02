@@ -5,34 +5,39 @@ import {
   type OpenBatch,
   repairTrialOf,
 } from "@shared/batches";
-import { type CheckItem, checkSnapshotSummary, isRedCheckState } from "@shared/checkSnapshot";
+import { checkSnapshotSummary } from "@shared/checkSnapshot";
 import type { RepoView } from "@shared/repos";
 import { resolvedWorkBranch } from "@shared/workingBranch";
-import type { Forge, ForgeChange, ForgePull } from "../forge";
+import type { Forge, ForgeChange, ForgeCheck, ForgeChecks, ForgePull } from "../forge";
 import { gitFailure } from "../workspace/git";
 import type { BatchesOptions } from "./batches";
 import { batchVersionIn, combine as combineChanges, pushBatch } from "./combine";
 import { batchCombineInput } from "./combineInput";
+import { sameCommitWords } from "./commitWords";
 import {
   asChange,
   declarationOf,
   declarationsOf,
-  hasJoinedFixRefusal,
   hasMemberRefusal,
   otherFixWaits,
   promoted,
+  refusedOf,
   restoresHeldVersion,
+  sameHeldChecks,
   setFixRefusal,
   setMemberRefusal,
   setTrial,
+  trialBlock,
   trialStands,
   withBases,
   withoutTrial,
 } from "./line";
 import { batchRunsNoChecks } from "./noChecks";
+import { heldChecks } from "./redChecks";
+import type { RecordTrialBlock } from "./repairSet";
 import { stackReady } from "./stackPractice";
 import { BATCH_WORDS } from "./words";
-import { awaitingWorkflows } from "./workflows";
+import { batchItems } from "./workflows";
 
 /**
  * A held batch's early run with its declared fix (docs/forge.md, "A held
@@ -48,7 +53,7 @@ export type TrialOwner = {
   recombine: (repo: RepoView, record: BatchRecord, join: "none" | "fixes") => Promise<BatchRecord>;
   follow: (repo: RepoView, record: BatchRecord) => Promise<BatchRecord>;
   pushedHead: (forge: Forge, branch: string) => Promise<string | undefined>;
-  read: (repoId: string, head: string, items: readonly CheckItem[]) => void;
+  read: (repoId: string, head: string, items: readonly ForgeCheck[], checks: ForgeChecks) => void;
   label: (repo: RepoView, open: OpenBatch) => string;
   atBatchAddress: (repo: RepoView, open: OpenBatch) => boolean;
   stillAt: (repo: RepoView) => boolean;
@@ -88,11 +93,7 @@ export type ConfirmedFix = Pick<
  * or `stands`: the run it would start is already the batch's.
  */
 export type TrialBlock =
-  | "not-held"
-  | "other-hold"
-  | "passed"
-  | "merging"
-  | "refused"
+  | RecordTrialBlock
   | "undeclared"
   | "awaits-another"
   | "another-approved"
@@ -125,13 +126,9 @@ export function trialStartTarget(
   const open = record.open;
   const hold = open?.hold;
   const rs = record.repairSet;
-  if (!repo || !open || !hold || open.number === undefined) return "not-held";
-  if (hold.head !== open.head || !owner.atBatchAddress(repo, open)) return "not-held";
-  if (hold.reason !== "checks") return "other-hold";
-  if (rs?.passed?.head === open.head) return "passed";
-  if (open.unconfirmed || open.queued) return "merging";
-  // Do not start an early run while a held member or joined fix holds an active refusal.
-  if (hasMemberRefusal(record) || hasJoinedFixRefusal(record)) return "refused";
+  if (!repo || !open || !hold || !owner.atBatchAddress(repo, open)) return "not-held";
+  const blocked = trialBlock(record);
+  if (blocked) return blocked;
   const repair = declarationOf(record, fix);
   if (!repair || !options.live(fix.taskId)) return "undeclared";
   if (rs?.awaits && !declarationsOf(record, fix).includes(rs.awaits)) return "awaits-another";
@@ -147,9 +144,8 @@ export function trialStartTarget(
   if (
     currentTrial?.task === fix.taskId &&
     currentTrial.version === fix.head &&
-    earlier?.title === fix.title &&
-    earlier.squashSubject === fix.squashSubject &&
-    earlier.body === fix.body
+    earlier &&
+    sameCommitWords(earlier, fix)
   )
     return "stands";
   // Approved already at this version: it joins the held changes as without a run.
@@ -245,6 +241,19 @@ export function declaredRun(
 }
 
 /**
+ * Whether the held batch owes `fix` an early run it has not started: nothing blocks one, and
+ * neither a refused combine nor the last try at this version and the held one rules it out.
+ */
+export function owesRun(owner: TrialOwner, repoId: string, fix: ConfirmedFix): boolean {
+  const target = trialStartTarget(owner, repoId, fix);
+  if (typeof target === "string") return false;
+  const declared = target.rs?.fixes.find((each) => each.taskId === fix.taskId);
+  if (declared?.refusal?.head === fix.head) return false;
+  const last = owner.notStarted.get(trialKey(repoId, fix.taskId));
+  return !(last?.version === fix.head && last.held === target.hold.head && !last.retry);
+}
+
+/**
  * Start the early run a held batch owes a declared fix, whichever came last: the fix's story,
  * its declaration or the hold itself. Confirming a story starts one at once (`Batches.revise`),
  * and nothing else asks for it, so each pass calls here for a story confirmed before its
@@ -268,16 +277,13 @@ export async function startDeclaredTrial(
   for (const declared of (record.repairSet?.fixes ?? []).toReversed()) {
     if (taskId !== undefined && declared.taskId !== taskId) continue;
     const fix = owner.options.confirmedFix?.(repo, declared.taskId);
-    if (!fix || declared.refusal?.head === fix.head) continue;
-    if (typeof trialStartTarget(owner, repoId, fix) === "string") continue;
-    const key = trialKey(repoId, fix.taskId);
-    const last = owner.notStarted.get(key);
-    if (last?.version === fix.head && last.held === held && !last.retry) continue;
+    if (!fix || !owesRun(owner, repoId, fix)) continue;
     // Declared at another commit than its story's: only a version built on the held one is this
     // hold's fix, and any other is earlier work whose crewmate still has the fix to confirm.
     if (declared.boundCommit !== undefined && declared.boundCommit !== fix.head) {
       const on = await heldVersionUnder(owner.options, repo, fix, held);
-      if (on === undefined) owner.notStarted.set(key, { version: fix.head, held });
+      if (on === undefined)
+        owner.notStarted.set(trialKey(repoId, fix.taskId), { version: fix.head, held });
       if (!on) continue;
     }
     await startTrial(owner, repoId, fix);
@@ -318,12 +324,17 @@ async function heldVersionUnder(
  * A combine that leaves a change out records a refusal; one that leaves nothing out yet cannot
  * be the run tells the fix's task why, once for each version and reason, and a start that fails
  * tells it once for each version and held version, since each pass tries that again.
+ *
+ * `given` is the fix as it was confirmed when the start was asked. The start can wait behind a
+ * pass, so it goes by the story that counts as confirmed once its turn comes (`confirmedNow`).
  */
 export async function startTrial(
   owner: TrialOwner,
   repoId: string,
-  fix: ConfirmedFix,
+  given: ConfirmedFix,
 ): Promise<void> {
+  const fix = confirmedNow(owner, repoId, given);
+  if (!fix) return;
   const target = trialStartTarget(owner, repoId, fix);
   if (typeof target === "string") return;
   try {
@@ -333,6 +344,21 @@ export async function startTrial(
     console.warn(`[batches] ${repoId}: ${failure}`);
     notStarted(owner, target, fix, BATCH_WORDS.trialFailedToStart(failure), true);
   }
+}
+
+/**
+ * `fix` in the words its confirmed story has now, or undefined once that story no longer counts at
+ * its version: a newer one describes another version, whose own confirmation starts its run.
+ */
+function confirmedNow(
+  { options }: TrialOwner,
+  repoId: string,
+  fix: ConfirmedFix,
+): ConfirmedFix | undefined {
+  const repo = options.repos.get(repoId);
+  if (!repo || !options.confirmedFix) return fix;
+  const now = options.confirmedFix(repo, fix.taskId);
+  return now?.head === fix.head ? now : undefined;
 }
 
 /** Keep why the early run did not start, and tell the fix's crewmate and the batch's repair once. */
@@ -385,6 +411,11 @@ async function runTrial(
     ...open.members.filter((m) => !sentBack.has(m.taskId)).map(asChange),
     { ...fix, at, ...(heldBase ? { heldBase } : {}) },
   ];
+  // Its branch now holds the next version, so a combine would leave the held one out as moved
+  // and refuse a fix nothing is wrong with.
+  const replaced = changes.slice(0, -1).find((change) => change.taskId === fix.taskId);
+  if (replaced)
+    return notStarted(owner, target, fix, BATCH_WORDS.trialReplaces(hold.head, replaced.head));
   const result = await (options.combine ?? combineChanges)({
     ...(await batchCombineInput(options, repo, record)),
     changes,
@@ -398,52 +429,35 @@ async function runTrial(
   const joined = result.members.at(-1);
   if (result.leftOut.length > 0) {
     const based = withBases(record, result);
-    const fixLeft = result.leftOut.find((entry) => entry.change.taskId === fix.taskId);
-    const memberLeft = result.leftOut.find((entry) => entry.change.taskId !== fix.taskId);
-    if (memberLeft && !fixLeft) {
-      const refused = setMemberRefusal(based, memberLeft.change.taskId, {
-        head: memberLeft.change.head,
-        reason: memberLeft.reason,
-        at,
-        cause: "combine",
-      });
-      if (refused.record !== record) owner.save(repoId, refused.record);
-      if (refused.fresh) {
-        options.repairRefused?.({
+    let next = based;
+    const heard: Parameters<NonNullable<BatchesOptions["repairRefused"]>>[0][] = [];
+    for (const { change, reason } of refusedOf(
+      result.leftOut,
+      open.members,
+      new Set([fix.taskId]),
+    )) {
+      const { taskId, head } = change;
+      const refusal = { head, reason, at, cause: "combine" as const };
+      const isFix = taskId === fix.taskId;
+      const refused = isFix
+        ? setFixRefusal(next, repair, refusal)
+        : setMemberRefusal(next, taskId, refusal);
+      next = refused.record;
+      if (refused.fresh)
+        heard.push({
           repo,
           open,
-          kind: "member",
-          taskId: memberLeft.change.taskId,
-          head: memberLeft.change.head,
-          reason: memberLeft.reason,
+          kind: isFix ? "fix" : "member",
+          taskId,
+          head,
+          reason,
           cause: "combine",
           trial: true,
         });
-        options.settle([memberLeft.change.taskId]);
-      }
-      return;
     }
-    const reason = fixLeft ? fixLeft.reason : BATCH_WORDS.trialNotCarried(hold.head);
-    const refused = setFixRefusal(based, repair, {
-      head: fix.head,
-      reason,
-      at,
-      cause: "combine",
-    });
-    if (refused.record !== record) owner.save(repoId, refused.record);
-    if (refused.fresh) {
-      options.repairRefused?.({
-        repo,
-        open,
-        kind: "fix",
-        taskId: fix.taskId,
-        head: fix.head,
-        reason,
-        cause: "combine",
-        trial: true,
-      });
-      options.settle([fix.taskId]);
-    }
+    if (next !== record) owner.save(repoId, next);
+    for (const each of heard) options.repairRefused?.(each);
+    if (heard.length) options.settle(heard.map((each) => each.taskId));
     return;
   }
   const waiting = result.waiting ?? [];
@@ -459,7 +473,8 @@ async function runTrial(
   if (notCarried) return notStarted(owner, target, fix, notCarried);
   const expected = (await owner.pushedHead(forge, open.branch)) ?? currentTrial?.head ?? open.head;
   const ready = await stackReady(options, repo, result.members);
-  if (!owner.stillAt(repo)) return;
+  // The story can be set aside while the combine runs, as while the start waited.
+  if (!owner.stillAt(repo) || !confirmedNow(owner, repoId, fix)) return;
   if (!ready) return notStarted(owner, target, fix, BATCH_WORDS.trialStackMoved, true);
   await (options.push ?? pushBatch)({
     repoDir: repo.path,
@@ -494,7 +509,7 @@ async function runTrial(
  * - The fix approved at the run's version with the run passed: the run's commit becomes the
  *   batch's version and merges as it is, after the same last look as any batch.
  * - Approved at the run's version and words while the run still runs: the batch waits for it.
- * - Approved at another version or in other words, with the pull request behind or
+ * - Approved at another version or with another commit message, with the pull request behind or
  *   conflicting, or another fix approved: the run is dropped and the held changes combine
  *   with the approved fixes alone, as without a run; the line forms the next batch.
  * - Failed: the hold stays at its version, approved or not, and the fix's crewmate and the
@@ -564,24 +579,19 @@ export async function followTrial(
       number: pull.number,
       url: open.url ?? null,
       branch: open.branch,
+      batch: true,
       headSha: trial.head,
       title: pull.title ?? "",
     };
     const checks = await forge.checks(change);
-    const answered =
-      record.repairSet?.passed?.head === trial.head ? record.repairSet.passed.checks : [];
-    // The same wait for the project's batch workflows as the batch's own reading's.
-    const items = awaitingWorkflows(
-      checks.items.map((item) =>
-        isRedCheckState(item.state) && answered.includes(item.name)
-          ? { ...item, state: "success" as const }
-          : item,
-      ),
-      record.workflows,
-      trial.pushed ?? trial.at,
-      options.now(),
-    );
-    owner.read(repo.id, trial.head, items);
+    const items = batchItems(checks, record, {
+      branch: open.branch,
+      head: trial.head,
+      pushed: trial.pushed ?? trial.at,
+      now: options.now(),
+      conflicts: pull.readiness === "conflict",
+    });
+    owner.read(repo.id, trial.head, items, checks);
     return { checks, items };
   };
   // A run whose fix's task closed still has its checks read, so the panel's "a check still
@@ -608,18 +618,26 @@ export async function followTrial(
     }),
   });
   if (summary.overall === "red") {
-    const failed = items.filter((item) => isRedCheckState(item.state)).map((item) => item.name);
+    // An early run is no hold: what its project skipped is read by nothing.
+    const { checks: failed, skipped: _skipped, ...found } = heldChecks(items, checks);
     const inLine = approvedFixInLine(options, repo, record);
     const current = inLine === record ? record : owner.save(repo.id, inLine);
-    if (!trial.passed && JSON.stringify(trial.failed) === JSON.stringify(failed)) return current;
-    const { passed: _passed, ...run } = trial;
-    const saved = owner.save(repo.id, setTrial(current, repair, { ...run, failed }));
+    const { passed: _passed, failed: before, notRun, firstFailed, ...run } = trial;
+    const kept = before && {
+      checks: before,
+      ...(notRun ? { notRun } : {}),
+      ...(firstFailed !== undefined ? { firstFailed } : {}),
+    };
+    if (!trial.passed && kept && sameHeldChecks(kept, { checks: failed, ...found })) return current;
+    const saved = owner.save(repo.id, setTrial(current, repair, { ...run, failed, ...found }));
     if (!trial.failed) {
-      options.note(BATCH_WORDS.trialFailed(repo.name, owner.label(repo, open), failed));
+      options.note(
+        BATCH_WORDS.trialFailed(repo.name, owner.label(repo, open), { checks: failed, ...found }),
+      );
       options.trialFailed?.({
         repo,
         open: saved.open as OpenBatch,
-        trial: { ...run, failed },
+        trial: { ...run, failed, ...found },
       });
       if (approved) options.settle([trial.task]);
     }
@@ -628,20 +646,25 @@ export async function followTrial(
   // A reading where no check ran passes only where the rule above counts it as no checks.
   const green = summary.overall === "green" || summary.overall === "none";
   if (trial.failed || Boolean(trial.passed) !== green) {
-    const { failed: _failed, passed: _passed, ...run } = trial;
+    const {
+      failed: _failed,
+      notRun: _notRun,
+      firstFailed: _first,
+      passed: _passed,
+      ...run
+    } = trial;
     record = owner.save(repo.id, setTrial(record, repair, green ? { ...run, passed: true } : run));
   }
   if (!approved) return record;
   // Never promote or recombine while a held member's approval ended (promoting would
   // strip the hold and member refusals, letting the merge's last look drop the member).
   if (hasMemberRefusal(record, "approval")) return record;
-  // The approved words are the commit's: a story revised since the run combines again, as
+  // The approved words are the commit's: new commit words since the run combine again, as
   // does a run the host reads behind or conflicting with the default branch. Approved as it
   // runs, the batch waits for the run, since combining again would check the same content.
   if (
-    approved.title === fix?.title &&
-    approved.squashSubject === fix.squashSubject &&
-    approved.body === fix.body &&
+    fix &&
+    sameCommitWords(approved, fix) &&
     pull.readiness !== "behind" &&
     pull.readiness !== "conflict"
   ) {

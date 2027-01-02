@@ -36,7 +36,7 @@ import { cleanUp, LEFT_CLAUDE_ACCOUNTS } from "./cleanUp";
 import type { Conversations } from "./conversations";
 import { onHomeMac } from "./homePlace";
 import { type HelperIO, homeDialAddress, joinHome } from "./join";
-import { helperStatus, startHelper } from "./run";
+import { helperStatus, type StartHelperOptions, startHelper } from "./run";
 import type { HeldSignIns } from "./signIns";
 import { afterInstall, helperWords, INSTALLED_STAYS } from "./words";
 
@@ -600,7 +600,7 @@ describe("finding the home again after its address changes", () => {
           steps.push("resumed");
         };
       },
-      cleanUp: () => cleanUp({ dataDir, background: null }),
+      cleanUp: () => cleanUp({ dataDir, resourcesDir: ".", background: null }),
     });
     expect(outcome).toMatchObject({ ok: true, again: false });
     // Joining anew asks its yes, as any join does.
@@ -636,7 +636,7 @@ describe("finding the home again after its address changes", () => {
       io,
       device: { name: "MacBook Pro", user: BUILDER },
       timeoutMs: 2_000,
-      cleanUp: () => cleanUp({ dataDir, background: null }),
+      cleanUp: () => cleanUp({ dataDir, resourcesDir: ".", background: null }),
     });
     expect(outcome).toMatchObject({ ok: true, again: false });
     expect(said).toEqual([
@@ -801,7 +801,7 @@ describe("leaving a home that is gone for a new one", () => {
         steps.push(
           `cleaned ${JSON.stringify({ joined: joinedHome.read(), left: joinedHome.left()?.reason, unfinished: joinedHome.unfinished() })}`,
         );
-        await cleanUp({ dataDir, background: null });
+        await cleanUp({ dataDir, resourcesDir: ".", background: null });
         return { kept: [kept] };
       },
       background: async () => "running",
@@ -846,7 +846,7 @@ describe("leaving a home that is gone for a new one", () => {
       device: { name: "MacBook Pro", user: BUILDER },
       timeoutMs: 2_000,
       fetched: { app },
-      cleanUp: () => cleanUp({ dataDir, background: null }),
+      cleanUp: () => cleanUp({ dataDir, resourcesDir: ".", background: null }),
     });
     expect(outcome).toMatchObject({ ok: true, again: false });
     expect(asked).toEqual([[...helperWords.askLeave(from), helperWords.prompt]]);
@@ -909,7 +909,7 @@ describe("leaving a home that is gone for a new one", () => {
       io,
       device: { name: "MacBook Pro", user: BUILDER },
       timeoutMs: 2_000,
-      cleanUp: () => cleanUp({ dataDir, background: null }),
+      cleanUp: () => cleanUp({ dataDir, resourcesDir: ".", background: null }),
     });
     expect(outcome).toMatchObject({ ok: false, reason: "expired" });
     expect(said.slice(-2)).toEqual(helperWords.expired(thisMac));
@@ -957,6 +957,34 @@ describe("running work for a home", () => {
       // The leak check after each test runs before onTestFinished does.
       vi.unstubAllEnvs();
     }
+  });
+
+  // A run Task Scheduler started again held its folder for two minutes with
+  // nothing in its log to say where its start had stopped
+  // (docs/helper/a-start-that-goes-no-further.md).
+  it("has the usage reporting step in its log before that step's work, and dialing its home as the last", async () => {
+    const at = await joined();
+    const steps = () =>
+      [
+        ...readFileSync(join(at.dataDir, "work.log"), "utf8").matchAll(
+          / \[start\] (\S+) \(\d+ ms\)$/gm,
+        ),
+      ].map(([, step]) => step);
+    let atReporting: (string | undefined)[] = [];
+    const started = startHelper({
+      dataDir: at.dataDir,
+      say: () => {},
+      retryMs: [20],
+      orgTelemetry: () => {
+        atReporting = steps();
+        return {} as ReturnType<NonNullable<StartHelperOptions["orgTelemetry"]>>;
+      },
+    });
+    if (!started.ok) throw new Error(started.reason);
+    runs.push(started.run);
+    expect(atReporting.at(-1)).toBe("usage-reporting");
+    await expect.poll(() => steps().at(-1)).toBe("dialing-home");
+    expect(steps()).toContain("crew-job");
   });
 
   it("closes the work socket under managed policy and finishes an admitted local update", async () => {

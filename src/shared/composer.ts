@@ -21,6 +21,7 @@ export type ComposerNotice =
   | "picture-too-big"
   | "too-long"
   | "not-sent"
+  | "not-on-disk"
   | "away"
   | "files-max"
   | "files-budget"
@@ -88,6 +89,10 @@ export const COMPOSER_NOTICE_WORDS: Record<ComposerNotice, string> = {
   },
   "too-long": "Too long to send. Trim it, or paste the long part so it goes as a file.",
   "not-sent": "That message did not send.",
+  // Not a send held back: the change is made, and only its save is in doubt (`SaveUnconfirmed`).
+  get "not-on-disk"() {
+    return m.recordNotOnDisk();
+  },
   // A view's message past one frame, to a home that takes no message in parts (docs/connection.md).
   get "too-large-for-home"() {
     return m.composerTooLargeForHome();
@@ -145,11 +150,11 @@ export type ComposerHintPart = { key: string } | { words: string };
  * the keys, the keys inside an open code block, and what to do over the limit.
  */
 export const COMPOSER_HINTS = {
-  keys: [{ key: "⏎" }, { words: "send ·" }, { key: "⇧⏎" }, { words: "new line" }],
+  keys: [{ key: "⏎" }, { words: "send" }, { key: "⇧⏎" }, { words: "new line" }],
   fence: [
     { words: "in a code block" },
     { key: "⏎" },
-    { words: "adds a line ·" },
+    { words: "adds a line" },
     { key: "⌘⏎" },
     { words: "sends" },
   ],

@@ -3,14 +3,18 @@ import type { FmEvent } from "../../../src/shared/events";
 import type { FeedLine } from "../../../src/shared/feed";
 import { wordedLine } from "../../../src/shared/i18n/said";
 import type { CorePushChannel } from "../../../src/shared/ipc";
-import { panelQuotaSnapshot, type QuotaSnapshotView } from "../../../src/shared/quota";
-import { type ReadGrant, type ReadName, readCatalog } from "../../../src/shared/reads";
-import { type ComputerResourcesView, panelComputerResources } from "../../../src/shared/resources";
+import { type QuotaSnapshotView } from "../../../src/shared/quota";
+import { panelQuotaSnapshot } from "../../../src/shared/panelQuota";
+import { type ReadName, readCatalog } from "../../../src/shared/reads";
+import { type ReadGrant } from "../../../src/shared/plugins/frameReads";
+import { type ComputerResourcesView } from "../../../src/shared/resources";
+import { panelComputerResources } from "../../../src/shared/panelResources";
 import type { ProjectView, TaskBoard, TaskDetail } from "../../../src/shared/tasks";
 import { presentBoard, presentProjects, presentTask } from "../../../src/shared/taskWaiting";
 import { type ReadApi, ReadExecutor } from "../../../src/renderer/src/plugins/reads/executor";
 import type { FrameStoreDeps } from "../../../src/renderer/src/plugins/frames/frameController";
-import type { PersonalStoreChange, PersonalStoreRequest, PersonalStoreResponse } from "../../../src/shared/personal/manifest";
+import type { PersonalStoreChange, PersonalStoreResponse } from "../../../src/shared/personal/manifest";
+import type { PersonalStoreRequest } from "../../../src/shared/personal/storeRequest";
 
 /**
  * The reads a page on the phone runs (docs/ios.md, "Panels" and "Cards on the phone"): the desktop window's read api
@@ -33,6 +37,16 @@ export type PhoneReads = {
 
 /** Asks the computer on one channel through the page's native host. */
 export type PhoneAsk = (channel: string, args: unknown[]) => Promise<unknown>;
+
+/**
+ * The value in native code's answer to an ask. The iPhone hands a page the computer's JSON as text, which the page parses
+ * in its own process: WebKit copies every member of an object on the app's main thread, and a whole board held it for
+ * most of a second. Android's whole answer already crosses as text, written off the UI thread.
+ */
+export async function nativeAnswer(answer: Promise<unknown>): Promise<unknown> {
+  const held = (await answer) as { json: string } | { value: unknown };
+  return "json" in held ? JSON.parse(held.json) : held.value;
+}
 
 export function phoneReads(ask: PhoneAsk): PhoneReads {
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -81,8 +95,11 @@ export function phoneReads(ask: PhoneAsk): PhoneReads {
 
   const readApi: ReadApi = {
     read: async (name: ReadName, args, grant) => {
-      const entry = readCatalog[name] as unknown as { channel: string; toRequest: (args: unknown, grant: ReadGrant) => unknown[] };
-      if (name === "tasks.board" || name === "tasks.detail") needCards();
+      const entry = readCatalog[name] as unknown as {
+        channel: string; toRequest: (args: unknown, grant: ReadGrant) => unknown[]; invalidate: { presentation?: boolean };
+      };
+      // The same mark tells native code to hand a panel that declares this read the cards (`readPushes`).
+      if (entry.invalidate.presentation) needCards();
       if (grant.panel && (name === "feed.recent" || name === "tasks.detail")) {
         // A home without `panel-read-names` refuses the argument, and answers the read without it as recorded.
         const { panel: _named, ...recorded } = grant;
@@ -94,7 +111,6 @@ export function phoneReads(ask: PhoneAsk): PhoneReads {
       }
       if (name === "projects.list") {
         // Its waiting counts are the board's, as the window presents them, so the board is read beside it.
-        needCards();
         const value = await ask(entry.channel, entry.toRequest(args, grant));
         const boardRead = readCatalog["tasks.board"];
         rememberBoard((await ask(boardRead.channel, boardRead.toRequest({ closed: false }, undefined as never))

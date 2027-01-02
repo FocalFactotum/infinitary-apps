@@ -1,11 +1,9 @@
 import {
-  MERGE_QUESTION_VERSION,
   READING_QUESTION_VERSION,
   type MergeChoice,
-  type RadarReading,
 } from "@core/decisions/mergeQuestion";
 import { wordsSha } from "@core/decisions/mergeReadings";
-import { model, sha, splits, targets, type Split } from "./cases";
+import { model, sha, splits, targets, type Split, voted } from "./cases";
 import { freshTarget, group, through, type Original, type Row, type Source } from "./cohorts";
 import { snapshot } from "./history";
 import { exceptionTexts, type Pools } from "./vocabulary";
@@ -19,7 +17,7 @@ export type Manifest = {
   merge: string;
   reading: string;
   tokens: number;
-  readings: Record<string, RadarReading>;
+  readings: Record<string, string>;
   votes: Record<string, Ballot>;
   hashes: Record<string, string>;
 };
@@ -33,9 +31,8 @@ export function verifyLabels(rows: Row[], manifest: Manifest, pools: Pools) {
     manifest.snapshot !== snapshot ||
     manifest.through !== through ||
     manifest.model !== model ||
-    manifest.merge !== "merge14" ||
-    manifest.merge !== MERGE_QUESTION_VERSION ||
-    manifest.reading !== "reading11" ||
+    manifest.merge !== voted.merge ||
+    manifest.reading !== voted.reading ||
     manifest.reading !== READING_QUESTION_VERSION ||
     !Number.isSafeInteger(manifest.tokens) ||
     manifest.tokens <= 0 ||
@@ -58,6 +55,15 @@ export function verifyReadings(readings: Manifest["readings"], pools: Pools) {
         throw Error(`Unexpected radar reading: ${text}`);
     }
   }
+}
+
+export type LearningSets = Record<"varied" | "cautious" | "development", Row[]>;
+
+export function addLearningGroup(sets: LearningSets, split: "training" | "development", rows: Row[]) {
+  if (split === "training") {
+    sets.varied.push(...rows.slice(0, 2));
+    sets.cautious.push(...rows);
+  } else sets.development.push(...rows);
 }
 
 export function datasets(sources: Source[], pools: Pools, original: Original) {
@@ -99,11 +105,8 @@ export function datasets(sources: Source[], pools: Pools, original: Original) {
           missing.delete(permission.text);
         } else if (row.expected.startsWith("merge:")) throw Error(`Extra merge in ${commit}`);
       }
-      if (split === "training") {
-        sets.varied.push(...rows.slice(0, 2));
-        sets.cautious.push(...rows);
-      } else if (split === "development") sets.development.push(...rows);
-      else sets.fresh.push(...rows);
+      if (split === "held-out") sets.fresh.push(...rows);
+      else addLearningGroup(sets, split, rows);
     }
     if (missing.size) throw Error(`No positive examples for ${[...missing].join(" / ")}`);
   }
@@ -111,7 +114,7 @@ export function datasets(sources: Source[], pools: Pools, original: Original) {
   return sets;
 }
 
-export function serialize(sets: ReturnType<typeof datasets>) {
+export function serialize(sets: LearningSets & { fresh?: Row[] }) {
   const files = new Map<string, string>();
   const hashes: Record<string, string> = {};
   for (const [name, rows] of Object.entries(sets)) {

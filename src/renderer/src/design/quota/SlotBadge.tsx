@@ -60,11 +60,8 @@ export function SlotBadge({ slot = "medium", style }: SlotBadgeProps) {
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        fontFamily: "var(--font-mono)",
         fontSize: "var(--text-xs)",
         fontWeight: 500,
-        letterSpacing: "var(--tracking-label)",
-        textTransform: "uppercase",
         color: b.color,
         ...style,
       }}
@@ -86,7 +83,7 @@ export function SlotBars({ slot }: { slot: Slot }) {
           style={{
             width: 3,
             height: 4 + i * 2,
-            borderRadius: 1,
+            borderRadius: "calc(1px * var(--corners, 1))",
             background: i < b.bars ? b.color : "var(--bg-3)",
           }}
         />

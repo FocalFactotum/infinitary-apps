@@ -10,12 +10,13 @@ import {
   type SessionSpec,
 } from "../session/session";
 import { SessionRecordStore } from "../storage/sessionRecordStore";
+import { cloneGitEnvironment } from "../workspace/git";
 import { accessForClient, assertClaudeWorkSettings } from "./claudeAccess";
 import { claudeEnvFor } from "./claudeCli";
 import { ClaudeCostReports } from "./claudeCostReports";
 import { withCrewShell } from "./claudeCrewShell";
-import { withClaudeNetwork } from "./claudeNetwork";
 import { ClaudeOneShotSession } from "./claudeOneShotSession";
+import { withClaudePersonEnv } from "./claudePersonEnv";
 import {
   CLAUDE_CONTROL_PROFILE,
   type ClaudeSessionDeps,
@@ -35,23 +36,23 @@ import { ClaudeTranscriptLookup, carryTranscript } from "./claudeTranscript";
  * built-ins (W1 S6), the crewmate's with the client's own coding set - and
  * the adapted decision model's one-shot question (W1 S10).
  *
- * Every Claude session runs its account's own login, or the token
- * command an organization or the person set up for Claude Code with its
- * address (`carriedAccess`, in the client's environment), and nothing ambient
+ * Every Claude session runs its account's own login, or the token command
+ * or an address's own key an organization or the person set up for Claude
+ * Code (`carriedAccess`, in the client's environment), and nothing ambient
  * (`claudeEnvFor`), nothing else of the person's own Claude setup
  * (`settingSources: []`, `strictMcpConfig: true`, and the client's auto
  * memory off: `CLAUDE_SESSION_ENV`) but a gateway's custom headers beside
- * the address, the proxy and certificate authority (`claudeNetwork.ts`)
- * and a company's usage reporting, which the app's receiver
- * passes on (`claudeReporting.ts`), no built-in tool unless the spec asks
- * for the coding set - which also brings its working copy's own instruction
- * file and skills (`claudeProjectResources.ts`) and turns the client's
- * commit and pull request attribution off (`CLAUDE_CODING_SETTINGS`) - and
- * the spec's tools served always-load by the app's own in-process server,
- * spoken by their bare names. Nothing here is emulated: Claude's
- * streaming-input mode gives native mid-turn steer, a turn-granular
- * `interrupt()`, live deltas and resume by id. The shapes differ in what the
- * spec asks for:
+ * the address, the proxy, certificate authority and privacy choices
+ * (`claudePersonEnv.ts`, and `carriedAccess` for the one with no variable)
+ * and a company's usage reporting, which the app's receiver passes on
+ * (`claudeReporting.ts`), no built-in tool unless the spec asks for the
+ * coding set - which also brings its working copy's own instruction file and
+ * skills (`claudeProjectResources.ts`) and turns the client's commit and
+ * pull request attribution off (`CLAUDE_CODING_SETTINGS`) - and the spec's
+ * tools served always-load by the app's own in-process server, spoken by
+ * their bare names. Nothing here is emulated: Claude's streaming-input mode
+ * gives native mid-turn steer, a turn-granular `interrupt()`, live deltas
+ * and resume by id. The shapes differ in what the spec asks for:
  *
  * - A one-shot is ONE query: the spec's base instruction as the only system
  *   prompt the app supplies (the client adds its own identity line, and a
@@ -259,10 +260,11 @@ export function createClaudeSessionFactory(deps: ClaudeSessionDeps): SessionFact
       // The session's own shell (its task's commands) rides the client's
       // environment, so every command the client runs carries it, through
       // the program that names each command's shell to the task channel.
-      const env = withCrewShell(
-        withTaskShell((deps.env ?? (() => hostEnv()))(), spec.shell),
-        spec.shell,
-      );
+      const env = {
+        ...withCrewShell(withTaskShell((deps.env ?? (() => hostEnv()))(), spec.shell), spec.shell),
+        // The client reads the folder it starts in with git, on this computer.
+        ...(spec.shell?.enter ? await cloneGitEnvironment(spec.cwd) : {}),
+      };
       // The machine's own client (F14): a session whose client is gone or too
       // old fails its open with the client's sentence, as any attach does.
       await refuseMissingClient(deps, env);
@@ -278,8 +280,8 @@ export function createClaudeSessionFactory(deps: ClaudeSessionDeps): SessionFact
         await deps.accessSettings?.().catch(() => undefined),
         claudeEnvFor(env, configDir),
       );
-      const network = await deps.network?.().catch(() => undefined);
-      const clientEnv = network ? withClaudeNetwork(env, network) : env;
+      const person = await deps.personEnv?.().catch(() => undefined);
+      const clientEnv = person ? withClaudePersonEnv(env, person) : env;
       return new ClaudeOneShotSession(spec, binding.accountId, clientEnv, deps, release, access);
     },
   };

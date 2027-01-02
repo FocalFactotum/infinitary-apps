@@ -23,7 +23,7 @@
 .fm-task-timeline .clock {
   display: flex;
   justify-content: space-between;
-  margin-inline: 132px 72px;
+  margin-inline: 148px 72px;
   padding-inline: var(--space-2);
   color: var(--fg-3);
   font-family: var(--font-mono);
@@ -38,25 +38,24 @@
 }
 .fm-task-timeline .lane {
   display: grid;
-  grid-template-columns: 132px 1fr 72px;
+  grid-template-columns: 148px 1fr 72px;
   align-items: center;
   min-height: 28px;
   border-radius: var(--radius-s);
   outline: none;
 }
-.fm-task-timeline .lane:hover {
+.fm-task-timeline .lane[data-shown] {
   background: var(--bg-3);
 }
 .fm-task-timeline .lane:focus-visible {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 .fm-task-timeline .label {
-  overflow: hidden;
+  padding-block: var(--space-1);
   padding-inline-start: var(--space-1);
   color: var(--fg-2);
   font-size: var(--text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.2;
 }
 .fm-task-timeline .track {
   position: relative;
@@ -85,6 +84,8 @@
 .fm-task-timeline .bar[data-bar="waiting-on-you"] {
   background: var(--warn);
 }
+.fm-task-timeline .bar[data-bar="waiting-on-work"],
+.fm-task-timeline .bar[data-bar="waiting-for-start"],
 .fm-task-timeline .bar[data-bar="waiting-in-line"] {
   background: var(--fg-3);
 }
@@ -94,7 +95,7 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .fm-task-timeline .bar[data-bar="nothing-recorded"] {
-  border: 1px dashed var(--line-2);
+  border: 1px dashed var(--field-line, var(--line-2));
 }
 .fm-task-timeline .total {
   padding-inline-end: var(--space-1);
@@ -104,12 +105,30 @@
   text-align: end;
 }
 .fm-task-timeline .stretches {
+  display: grid;
   min-height: 1.5em;
-  margin-inline-start: 132px;
-  padding-inline: var(--space-2);
+  margin-inline-start: 148px;
   color: var(--fg-3);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+}
+/* The half line shows that a longer list goes on where the system hides its scroll bars. */
+.fm-task-timeline .stretches > p {
+  grid-area: 1 / 1;
+  max-height: 7.5lh;
+  padding-inline: var(--space-2);
+  overflow: hidden;
+}
+.fm-task-timeline .stretches > [data-time-stretches] {
+  border-radius: var(--radius-s);
+  outline: none;
+  overflow-y: auto;
+}
+.fm-task-timeline .stretches > [data-time-stretches]:focus-visible {
+  box-shadow: var(--focus-ring-inset);
+}
+.fm-task-timeline .held {
+  visibility: hidden;
 }
 .fm-task-timeline .overlap {
   color: var(--fg-3);

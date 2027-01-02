@@ -11,6 +11,7 @@ import { CardStore } from "../storage/cardStore";
 import { openInMemoryDatabase } from "../storage/db";
 import type { TaskRecord } from "../storage/taskRecords";
 import { seedTask } from "./seedTask";
+import { startHoldsOf } from "./startWaits";
 import { queryTasks, queryTasksAsync, taskResolutionBody } from "./taskQuery";
 import { TaskService } from "./taskService";
 import { taskTimeFrom } from "./taskTimeRead";
@@ -539,6 +540,7 @@ describe("the tasks query's steps", () => {
           taskTimeFrom({
             record,
             events: read?.events ?? [],
+            startHolds: () => ({ work: [], parts: [] }),
             children: [],
             observations: [],
             turns: read?.turns ?? [],
@@ -634,7 +636,7 @@ describe("a crew filing's wait in the tasks reader (#690)", () => {
       priority: 1,
     });
     tasks.graph.link("filed", "origin", "discovered-from", "crewmate");
-    const waiting = () => query({ text: "Keep the search" }).rows[0]?.waiting?.split(" · ")[0];
+    const waiting = () => query({ text: "Keep the search" }).rows[0]?.waiting?.split("\u2003")[0];
     expect(waiting()).toBe("Your first mate has not looked at it yet");
     tasks.updateFields("filed", { verdict: "Leave planned: it waits for your call." }, "firstmate");
     expect(waiting()).toBe("Waits for your Start");
@@ -700,6 +702,7 @@ describe("the tasks query's time field", () => {
         taskTimeFrom({
           record,
           events: tasks.timeline(record.id),
+          startHolds: startHoldsOf(tasks, record, tasks.timeline(record.id)),
           children: tasks.graph.children(record.id),
           observations: cards.observationsForTask(record.id),
           turns: [],
@@ -720,6 +723,8 @@ describe("the tasks query's time field", () => {
         { lane: "checks", ...empty },
         { lane: "review", ...empty },
         { lane: "waiting-on-you", ...empty },
+        { lane: "waiting-on-work", ...empty },
+        { lane: "waiting-for-start", ...empty },
         { lane: "waiting-in-line", spans: [{ from: created, to: now }], totalMs: 10 * 60_000 },
         { lane: "merging", ...empty },
         { lane: "nothing-recorded", ...empty },

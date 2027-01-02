@@ -34,9 +34,9 @@ export type CommandEnding = z.infer<typeof commandEndingSchema>;
 
 export const commandNoticeSchema = z.strictObject({
   /**
-   * `waiting` while its start entry is expected to start it again, or, on
-   * `not-answering`, during startup or while Start it here waits for that run to stop;
-   * `stopped` once Start it here is offered.
+   * `waiting` while its start entry is expected to start it again, during
+   * startup on `not-answering`, or while Start it here waits for a run to let
+   * the data folder go; `stopped` once Start it here is offered.
    */
   state: z.enum(["waiting", "stopped"]),
   ending: commandEndingSchema,
@@ -55,10 +55,14 @@ export const commandNoticeSchema = z.strictObject({
    * it stays stopped (docs/run.md, "A stop nobody asked for").
    */
   held: z.literal(true).optional(),
+  /** Set on `start-failed`: why, in the words the run ended with. */
+  reason: z.string().optional(),
   /**
    * Set when this window started the program itself (docs/run.md, "The
    * window starts it"): the person never ran a command, so the line speaks
-   * of their first mate, and Start it here starts that program again.
+   * of their first mate. Start it here starts that program again, or runs
+   * the first mate in this window where `background` is set, macOS never ran
+   * the start, or the run could not start or does not answer.
    */
   byWindow: z.literal(true).optional(),
   /**
@@ -68,6 +72,15 @@ export const commandNoticeSchema = z.strictObject({
    * to whichever run is there; the line says so.
    */
   retries: z.literal(true).optional(),
+  /**
+   * Set once a start this window's own service manager gave the first mate did
+   * not last: it failed, never came or ended before it welcomed the window, or
+   * two runs in a row ended that way or crashed within a minute of their start
+   * (`EndedStarts`). Start it here then runs the first mate in this window
+   * instead of asking for the same start again. `mac` has the line name the
+   * permission macOS keeps for the background.
+   */
+  background: z.enum(["mac", "other"]).optional(),
   /**
    * Why a start this window asked of macOS ran nothing: launchd's own reason from its log, a log
    * this account cannot read, or `never-ran`, where launchd took the job, was asked to start it
@@ -90,20 +103,23 @@ export type CommandNotice = z.infer<typeof commandNoticeSchema>;
  * catalog (docs/i18n.md).
  */
 function byWindowLine(notice: CommandNotice): string {
+  if (notice.state === "waiting" && notice.reason)
+    return m.commandNoticeStartFailedRetry({ reason: notice.reason });
   if (notice.state === "waiting")
     return notice.ending === "updated"
       ? m.commandNoticeWindowUpdating()
       : m.commandNoticeWindowRestarting();
-  if (notice.macStartDiagnostic?.kind === "never-ran") return m.commandNoticeMacNeverRan();
+  const { macStartDiagnostic: mac } = notice;
+  if (mac?.kind === "never-ran") return m.commandNoticeMacNeverRan();
+  if (mac?.kind === "reason") return m.commandNoticeMacReason({ reason: mac.text });
+  if (mac?.kind === "unreadable") return m.commandNoticeMacLogUnreadable();
+  if (notice.reason) return m.commandNoticeStartFailedReason({ reason: notice.reason });
+  if (notice.background) return m.commandNoticeWindowBackground();
   if (notice.held) return m.commandNoticeWindowHeld();
   switch (notice.ending) {
     case "updated":
       return m.commandNoticeWindowUpdated();
     case "crashed":
-      if (notice.macStartDiagnostic?.kind === "reason")
-        return m.commandNoticeMacReason({ reason: notice.macStartDiagnostic.text });
-      if (notice.macStartDiagnostic?.kind === "unreadable")
-        return m.commandNoticeMacLogUnreadable();
       return m.commandNoticeWindowCrashed();
     case "not-answering":
       return m.commandNoticeWindowNotAnswering();
@@ -136,6 +152,8 @@ export const COMMAND_NOTICE_WORDS = {
     if (notice.ending === "not-answering" && notice.retries)
       return m.commandNoticeNotAnsweringRetry();
     if (notice.byWindow) return byWindowLine(notice);
+    if (notice.state === "waiting" && notice.reason)
+      return m.commandNoticeStartFailedRetry({ reason: notice.reason });
     if (notice.state === "waiting")
       return notice.ending === "updated"
         ? "Infinitary started by a command is starting again on its new version. This window waits for it."
@@ -149,11 +167,18 @@ export const COMMAND_NOTICE_WORDS = {
       case "not-answering":
         return "Infinitary started by a command is running but not answering. Wait for it, or start it here to stop it and carry on in this window.";
       case "start-failed":
+        if (notice.reason) return m.commandNoticeStartFailedReason({ reason: notice.reason });
         return "Infinitary started by a command could not start. Start it here to carry on in this window.";
       default:
         return "Infinitary started by a command was stopped, so your first mate is not running. Start it here to carry on in this window.";
     }
   },
+  /** Where a Mac keeps the permission that may explain a background start that did not last. */
+  setting: (notice: CommandNotice): string | null =>
+    notice.state === "stopped" &&
+    (notice.background === "mac" || notice.macStartDiagnostic?.kind === "never-ran")
+      ? m.commandNoticeMacSetting()
+      : null,
   get startHere() {
     return m.commandNoticeStartHere();
   },

@@ -24,6 +24,7 @@ import {
 import { deferred } from "../../../tests/helpers/deferred";
 import { crewmateSessionsDir } from "../paths";
 import { compactionNow } from "../session/compaction";
+import type { TaskShell } from "../session/session";
 import { seedTask } from "../tasks/seedTask";
 import type { TaskService } from "../tasks/taskService";
 import { PURGE_SETTLE_MS } from "./crewRuntime";
@@ -332,6 +333,22 @@ describe("a crewmate's session, as CrewSessions holds it", () => {
     expect(h.tasks.get(taskId)?.status).toBe("active");
   });
 
+  it("opens a crewmate's session with its shell pushing into folders as its working copy resolves", async () => {
+    const folderRemotes = async (shell: TaskShell | undefined, cwd: string) => ({
+      env: { ...shell?.env, READ_IN: cwd },
+      path: shell?.path ?? [],
+    });
+    const h = setup(fakeCrewmate(), { folderRemotes });
+    await h.supervisor.intake.commission({
+      title: "Count presses",
+      intent: intentOf("make the meter count every press"),
+    });
+    await vi.waitFor(() => expect(h.sessionSpecs).toHaveLength(1));
+
+    const spec = h.sessionSpecs[0];
+    expect(spec?.shell?.env).toMatchObject({ READ_IN: spec?.cwd });
+  });
+
   // INF-6779's approved plan, part 1: the host gives each crewmate session's
   // shell the commit name resolved in its working copy.
   it("opens a crewmate's session with its shell committing under the name its working copy resolves", async () => {
@@ -427,7 +444,10 @@ describe("a crewmate's session, as CrewSessions holds it", () => {
     });
     await tick();
     const rule = () => compactionNow(h.sessionSpecs[0]?.compaction);
-    expect(rule()).toEqual({ maxContextTokens: 300_000, belowPriceStep: true });
+    // Automatic's 300,000, sooner by the tool text a crewmate on commands is spared.
+    expect(rule()).toEqual({ maxContextTokens: expect.any(Number), belowPriceStep: true });
+    expect(rule()?.maxContextTokens).toBeLessThan(300_000);
+    expect(rule()?.maxContextTokens).toBeGreaterThan(250_000);
     point = 500_000;
     expect(rule()).toEqual({ maxContextTokens: 500_000 });
     point = "model";

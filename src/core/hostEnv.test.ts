@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scratchDir } from "../../tests/helpers/scratchDirs";
 import {
   captureLoginPath,
@@ -39,6 +39,19 @@ function runAsChild(command: string): Promise<string> {
     });
   });
 }
+
+it("hands on none of another app's settings for its crew's pushes, and keeps the person's own", () => {
+  vi.stubEnv("INFINITARY_GIT_SETTINGS", "/other/push-receiver.gitconfig");
+  vi.stubEnv("GIT_CONFIG_SYSTEM", "/other/push-receiver.gitconfig");
+  try {
+    expect(hostEnv()).not.toHaveProperty("INFINITARY_GIT_SETTINGS");
+    expect(hostEnv()).not.toHaveProperty("GIT_CONFIG_SYSTEM");
+    vi.stubEnv("GIT_CONFIG_SYSTEM", "/own/gitconfig");
+    expect(hostEnv().GIT_CONFIG_SYSTEM).toBe("/own/gitconfig");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 describe("withTaskShell (a session's own shell over the host's)", () => {
   it("adds its variables and puts its folders first on the search path, once each", () => {
@@ -325,6 +338,19 @@ PATH='${bin}':"$PATH"`,
         if (saved[i] === undefined) delete process.env[name];
         else process.env[name] = saved[i];
       });
+    }
+  });
+
+  // INF-18976 asks that a container start on Podman: with Electron's stand-in address
+  // (read from Electron 43 on Linux with no session bus) none did, "sd-bus call".
+  it("does not hand a child the session bus address Electron makes up, and keeps a real one", () => {
+    try {
+      vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+      expect("DBUS_SESSION_BUS_ADDRESS" in hostEnv()).toBe(false);
+      vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus");
+      expect(hostEnv().DBUS_SESSION_BUS_ADDRESS).toBe("unix:path=/run/user/1000/bus");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

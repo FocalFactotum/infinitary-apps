@@ -11,12 +11,15 @@ import { callerGone, type LoadJobs } from "./loadGroup";
 import type { LoadJournalEntry, LoadLine } from "./loadLine";
 import { type LineLevel, levelFacts, round, shown } from "./loadOrder";
 import type { Held } from "./loadRunCalls";
+import { LoadStoreFailure } from "./loadStopped";
 import type { ProcessReading } from "./processResources";
 import { WaitAnswers } from "./waitAnswers";
 
 /** The operating system's first process adopts a wrapper whose caller ended. */
 const ADOPTER_PID = 1;
 export const CALLER_GONE = "The run's caller has ended, so the run left the line; nothing started.";
+// i18n-exempt: a refusal the crewmate's command reads, served to a model in English
+const NOT_RUNNING = "The run's process is not running; nothing started.";
 // i18n-exempt: a refusal the crewmate's command reads, served to a model in English
 export const MOVING_KEEPS_PLACE =
   "It keeps its place in line until the move ends, and you will be woken then.";
@@ -48,7 +51,14 @@ export const CLAIM_HOLD_MS = 30_000;
  * started the leader: on Windows the leader's parent reads as none, so the
  * wrapper names the outer program it was started by (docs/heavy-runs.md, "On Windows").
  */
-export type LoadClaim = { pid: number; demand: LoadDemand; parent?: string; caller?: number };
+export type LoadClaim = {
+  pid: number;
+  demand: LoadDemand;
+  parent?: string;
+  caller?: number;
+  /** The group only holds room for the task's open container, and runs no command. */
+  container?: true;
+};
 /**
  * A claim's answer: its run, or, when the process table could not be read
  * and the caller holds no verified place, a wait with no hold that the
@@ -100,6 +110,7 @@ export type LoadClaimHost = {
   snapshot: () => LoadSnapshot;
   runOf: (id: string) => LoadRun;
   rowsFor: (pid: number) => Promise<ProcessReading[] | null>;
+  groupExists: (group: number) => boolean;
   most: () => number | undefined;
   empty: () => LoadDemand | undefined;
   /** Whether this computer's System resource scheduler is on (`LoadLine` option `scheduler`). */
@@ -110,6 +121,12 @@ export type LoadClaimHost = {
     demand: LoadDemand,
   ) => { joined?: number; since?: number } | undefined;
   levelOf: (taskId: string) => LineLevel;
+  /** Resolves once every change so far is on the disk; rejects when the disk refuses one. */
+  landed: () => Promise<void>;
+  /** Whether the holds on the disk have this run as running. */
+  savedRunning: (id: string) => boolean;
+  /** Takes out a hold that could not be saved, as though it never joined. */
+  forget: (id: string) => void;
   /** How many waiting runs in line start ahead of `run`. */
   aheadOf: (run: Held) => number;
   listeners: Set<LoadListener>;
@@ -155,6 +172,8 @@ export class LoadClaims {
       // A start is told only from a fresh identity check, never from the wait.
       return this.told((await this.claimOnce(taskId, input)).answer);
     } catch (error) {
+      // What the refusal says of the line, such as that the run left it, is on the disk first.
+      await this.host.landed().catch(() => {});
       this.host.journal({
         event: "refuse",
         taskId,
@@ -221,7 +240,9 @@ export class LoadClaims {
     this.host.check();
     // A Windows leader's group is set below in the sampler's shared table too,
     // which is what the job it now leads makes true for later readings.
-    const row = rows?.find((row) => row.pid === input.pid);
+    // An ask held here outlives a killed wrapper, which stays listed as exited until its
+    // parent reaps it: joining again for it would spend the place its run just kept.
+    const row = rows?.find((row) => row.pid === input.pid && !row.exited);
     if (!row) {
       // The move may have been asked during the read; a claim not yet told to start leaves.
       if (rows === null && !input.parent) this.refuseLeaving(taskId, input.pid);
@@ -252,7 +273,7 @@ export class LoadClaims {
         this.host.journal({ event: "unread", taskId, demand });
         return { answer: { state: "waiting", ahead: 0, reason: "unavailable" }, verified: false };
       }
-      throw new Error("The run's process is not running; nothing started.");
+      throw new Error(NOT_RUNNING);
     }
     if (input.parent) {
       const parent = this.host
@@ -276,11 +297,12 @@ export class LoadClaims {
     const most = this.host.scheduled() ? this.host.most() : undefined;
     if (most !== undefined && demand.memoryBytes > most && !this.host.options.overridden?.(taskId))
       throw new Error(
-        `This run declares ${Math.ceil(demand.memoryBytes / MIB)} MiB of memory, more than this computer can ever give one run. Declare at most ${Math.floor(most / MIB)} MiB, ${most === this.host.options.crewCeiling?.() ? "the memory ceiling every task's programs share here" : "its installed memory less the margin"}; nothing started.`,
+        `This run declares ${Math.ceil(demand.memoryBytes / MIB)} MiB of memory, more than this computer can ever give one run. Declare at most ${Math.floor(most / MIB)} MiB, ${most === this.host.options.crewCeiling?.() ? "the most every task's programs together can hold here before the system slows them or refuses them memory" : "its installed memory less the margin"}; nothing started.`,
       );
     const existing = this.host
       .held()
       .find((held) => held.pid === row.pid && held.started === row.started);
+    let joined: string | undefined;
     // Before `lead`, which would put another's program in a job a cancel ends. A hold already in
     // the line is not asked again, since the shell that showed whose it is may have ended.
     const { owners } = this.host.options;
@@ -294,6 +316,9 @@ export class LoadClaims {
       );
     const gone = this.host.left.get(`${row.pid}:${row.started}`);
     if (gone) throw new Error(gone);
+    // The table may be seconds old (`rowsFor`), so it still lists a wrapper the line has just
+    // seen end: a new hold for it would spend the place its ended run keeps.
+    if (!existing && !this.host.groupExists(row.pid)) throw new Error(NOT_RUNNING);
     const byPid = new Map(rows?.map((row) => [row.pid, row]));
     // Only a leader with no parent the system can name takes the caller the wrapper names.
     const named =
@@ -341,6 +366,7 @@ export class LoadClaims {
         ...(caller ? { caller } : {}),
         joined: place?.joined ?? this.host.wallNow(),
         ...(owners ? { owned: true as const } : {}),
+        ...(input.container ? { container: true as const } : {}),
       };
       const others = this.host.held().filter((held) => held.pid !== row.pid);
       // A kept place rejoins ahead of every run that joined after it.
@@ -356,6 +382,7 @@ export class LoadClaims {
       // Its passing window goes on from where it stopped, never starting again.
       if (place?.since !== undefined) this.host.used.set(held.id, this.host.now() - place.since);
       this.host.commit(at < 0 ? [...others, held] : others.toSpliced(at, 0, held));
+      joined = held.id;
       this.host.journal({
         event: "wait",
         taskId,
@@ -367,11 +394,33 @@ export class LoadClaims {
         ...(place ? { why: "it took back the place its earlier wait kept" } : {}),
       });
     }
+    const own = () =>
+      this.host.held().find((held) => held.pid === row.pid && held.started === row.started);
+    // Before the wait below: a pass meanwhile may read a process table older than this caller.
+    const holding = existing?.id ?? joined;
+    if (holding) this.host.asked.set(holding, asked);
     this.host.admit();
     this.host.watch();
-    const held = this.host.held().find((held) => held.taskId === taskId && held.pid === row.pid);
-    if (!held) throw new Error("The requesting process group has ended.");
-    this.host.asked.set(held.id, asked);
+    // The line may change while the disk takes a save, so the hold is read again after it,
+    // and a start is told only once the disk has this run as running.
+    let held: Held | undefined;
+    do {
+      try {
+        await this.host.landed();
+      } catch (error) {
+        if (joined && error instanceof LoadStoreFailure) this.host.forget(joined);
+        throw error;
+      }
+      this.host.check();
+      held = own();
+      // A move or close asked during the wait still stops a start; a waiting run hears it on its next ask.
+      if (held?.state === "running") this.refuseLeaving(taskId, row.pid, row.started);
+    } while (held?.state === "running" && !this.host.savedRunning(held.id));
+    if (!held)
+      throw new Error(
+        this.host.left.get(`${row.pid}:${row.started}`) ??
+          "The requesting process group has ended.",
+      );
     const answer = this.host.runOf(held.id);
     if (answer.state === "running") {
       this.host.granted.add(held.id);

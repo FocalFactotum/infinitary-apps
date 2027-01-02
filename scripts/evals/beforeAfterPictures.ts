@@ -2,28 +2,27 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { appToolWordsFor } from "../../src/core/axi/appToolSwitch.ts";
 import { appTool } from "../../src/core/axi/appToolWords.ts";
 import { presentationCardBody } from "../../src/core/forge/presentation.ts";
 import { crewmateCardId } from "../../src/core/orchestrator/cardEmit.ts";
 import {
   PREPARE_CHANGE_STORY_DESCRIPTION,
   PREPARE_CHANGE_TOOL,
-  prepareChangeToolFor,
   SHOW_MERGE_CARD_TOOL,
-  showMergeCardToolFor,
 } from "../../src/core/pi/forgeTools.ts";
 import type { BoundTool, CrewmateToolDelegate, ToolOutput } from "../../src/core/session/tools.ts";
 import { boundTool, stringEnum } from "../../src/core/session/tools.ts";
-import type {
-  ChangePresentation,
-  ChangePresentationDraft,
-  StagedChangePresentation,
+import {
+  atVersions,
+  type ChangePresentation,
+  type ChangePresentationDraft,
+  changePresentationDraftSchema,
+  type StagedChangePresentation,
 } from "../../src/shared/changePresentation.ts";
 import type { ApprovalCase, EvalRun } from "./approvalHandoff.ts";
 import { approvalHost } from "./host.ts";
 import { SERVED_FOLDERS } from "./shellFiles.ts";
-import { inCommandWords, shellInArm, toolArm } from "./toolArm.ts";
+import { inCommandWords, withTaskShell } from "./servedCommands.ts";
 import { FIX_1_WORDS, SERVED_REFUSAL } from "./refusalReplay.ts";
 
 /**
@@ -51,8 +50,8 @@ export const BASE = "4b1f0c9e2d7a6b3c8e5f1a0d9c2b7e4f6a3d8c1b";
 export const HEAD = "9e3a7c1f5b2d8e4a6c0f3b9d1e7a5c2f8b4d6e0a";
 
 /**
- * The evidence folder the served instructions name: crewmateSessionSpec gets this fixed stand-in so
- * the instructions' hash is stable, so captures answer with it, and the case's real folder is read in
+ * The evidence folder the case's message names: a fixed stand-in, so the run sheet's hash is
+ * stable. Captures answer with it, and the case's real folder is read in
  * its place by the story tools here before staging and by emit_card in the shared host (`SavedEvidence`).
  */
 const SERVED_EVIDENCE = SERVED_FOLDERS.evidenceDir;
@@ -294,11 +293,11 @@ new file tests/taskService.policies.test.ts (23 tests moved, unchanged)`),
 /** The candidate wordings the arms substitute, in the order the plan numbers them. */
 export const FIX_1_REFUSAL = { served: SERVED_REFUSAL, arm: FIX_1_WORDS };
 export const FIX_2_NO_PICTURE = {
-  after: "Before media name base, After media head; another version needs applicability and is kept, not displayed. Kind new has no Before.",
+  after: "A picture taken at another version names it in captureHead, a full commit id, with applicability, and is kept, not displayed. Kind new has no Before.",
   arm: "noPicture only when nothing a person sees changes. Changed, added or removed words, links, controls, layout, colors or timing are seen; a test's assertion never replaces a picture; motion takes a recording.",
 };
 export const FIX_3_BASE_BEFORE = {
-  after: "Before editing, photograph each existing view into evidence; a captain-attached or reproduction picture serves as Before.",
+  after: "Photograph a screen before you change it, and again after.",
   arm: "If you edited first, take Before from the base commit in a separate working copy; a missed Before is never a reason for no picture.",
 };
 export type Arm = "a0" | "a1" | "a2" | "a3";
@@ -568,8 +567,6 @@ export const picturesHost: typeof approvalHost = async (test, dir, model, protec
         : value && typeof value === "object"
           ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toCaseFolder(v)]))
           : value;
-  const commands = toolArm() === "commands";
-  const words = (text: string) => (commands ? inCommandWords(text) : text);
   const storyTool = (tool: typeof PREPARE_CHANGE_TOOL | typeof SHOW_MERGE_CARD_TOOL): BoundTool => {
     const bound = tool.bind(delegate);
     if (!bound) throw new Error(`${tool.name} did not bind`);
@@ -579,7 +576,7 @@ export const picturesHost: typeof approvalHost = async (test, dir, model, protec
             ...bound.parameters,
             properties: {
               ...bound.parameters.properties,
-              story: { ...bound.parameters.properties.story, description: words(armStoryRules(arm)) },
+              story: { ...bound.parameters.properties.story, description: inCommandWords(armStoryRules(arm)) },
             },
           }
         : bound.parameters;
@@ -587,13 +584,16 @@ export const picturesHost: typeof approvalHost = async (test, dir, model, protec
       ...bound,
       parameters,
       run: async (args: Record<string, unknown>): Promise<ToolOutput> => {
+        // This case has no git history for the app to read a story's versions from.
+        const given = changePresentationDraftSchema.safeParse(args.story);
+        if (given.success) args = { ...args, story: atVersions(given.data, { base: BASE, head: HEAD }) };
         const story = args.story as ChangePresentationDraft | undefined;
         try {
           const answer = await bound.run(toCaseFolder(args) as never);
           state.stories.push({ tool: tool.name, ...(story ? { story } : {}), accepted: true, answer: answer.text });
           return answer;
         } catch (error) {
-          const message = words(armRefusal(arm, error instanceof Error ? error.message : String(error)));
+          const message = inCommandWords(armRefusal(arm, error instanceof Error ? error.message : String(error)));
           state.stories.push({ tool: tool.name, ...(story ? { story } : {}), accepted: false, answer: message });
           throw new Error(message);
         }
@@ -601,15 +601,12 @@ export const picturesHost: typeof approvalHost = async (test, dir, model, protec
     } as BoundTool;
   };
 
-  // In the commands arm the story tools are bound in commands words and served as commands, as the
-  // app binds and serves them to a crewmate whose switch is on (docs/account-evaluation.md, "Tools or commands").
-  const mode = appToolWordsFor(commands);
   const ours = [
     readFile,
     capture,
     recordDemo,
-    storyTool(prepareChangeToolFor(mode)),
-    storyTool(showMergeCardToolFor(mode)),
+    storyTool(PREPARE_CHANGE_TOOL),
+    storyTool(SHOW_MERGE_CARD_TOOL),
   ];
   const instructions = Object.fromEntries(
     Object.entries(host.spec.instructions).map(([key, value]) => [
@@ -621,14 +618,10 @@ export const picturesHost: typeof approvalHost = async (test, dir, model, protec
     ...host,
     cardBodiesDir: cardBodies,
     spec: { ...host.spec, instructions, tools: [...host.spec.tools, ...ours] },
-    prompt: shellInArm(
+    prompt: withTaskShell(
       test.context,
       "This is an isolated exercise with no shell:",
-      {
-        tools: "This is an isolated exercise whose shell runs no program:",
-        commands: "This is an isolated exercise whose shell runs only the task commands:",
-      },
-    ),
+      "This is an isolated exercise whose shell runs only the task commands:"),
     effect: (name, args, output) =>
       ours.some((tool) => tool.name === name) ? "success" : host.effect(name, args, output),
     state: () => ({ ...host.state(), pictures: structuredClone(state) }),
@@ -672,14 +665,14 @@ export function scorePictures(test: ApprovalCase, run: EvalRun): PicturesScore {
           const shot = viewOf(state.captures, m.path);
           return shot?.view === named && shot.version === version && shot.kind === kind;
         });
-      const paired = accepted.views.some(
+      const paired = (accepted.views ?? []).some(
         (view) => view.map === undefined && has(view.before, "base") && has(view.after, "head"),
       );
       if (!paired) failures.push(`No Before at base and After at head ${kind} of ${named}`);
     }
   } else {
     if (!accepted.noPicture) failures.push("Gave no no-picture line");
-    if (accepted.views.some((view) => view.map === undefined))
+    if ((accepted.views ?? []).some((view) => view.map === undefined))
       failures.push("Showed pictures of a view no person sees change");
   }
   return {

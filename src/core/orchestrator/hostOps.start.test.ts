@@ -34,12 +34,12 @@ fakeCrewTimersEachTest();
 
 describe("the task graph (R1)", () => {
   describe("a Start goes through the Firstmate first", () => {
-    const hooked = (cannot?: string) => {
+    const hooked = (cannot?: string | (() => string | undefined)) => {
       const ctx = setup(fakeCrewmate());
       ctx.supervisor.setFirstmateHooks({
         notifyOp: (wake, origin, ref) =>
           ctx.inbox.enqueueWake(FIRSTMATE_RECIPIENT, wake, origin, ref),
-        firstmateCannotAnswer: () => cannot,
+        firstmateCannotAnswer: () => (typeof cannot === "function" ? cannot() : cannot),
         retryConverse: vi.fn(),
       });
       const task = ctx.supervisor.intake.plan({
@@ -124,6 +124,35 @@ describe("the task graph (R1)", () => {
       supervisor.reconcileCutOffs();
       await tick();
       expect(tasks.get(lost.id)?.status).toBe("active");
+    });
+
+    // Intent: INF-19806's approved plan, piece 1: "A task the first mate was
+    // asked about just before a pause no longer waits for the pause to end.
+    // The person's own Start press gains the same end as ready work."
+    it("starts as it is at the next tick when the first mate pauses before reading it", async () => {
+      let cannot: string | undefined;
+      const { supervisor, tasks, inbox, task, notes } = hooked(() => cannot);
+      supervisor.hostOps.runTaskOp(task.id, "start-task");
+      const [row] = inbox.allFor(FIRSTMATE_RECIPIENT);
+      supervisor.reconcileCutOffs();
+      await tick();
+      expect(tasks.get(task.id)?.status).toBe("open");
+
+      // A turn already reading it still decides, whatever pauses meanwhile.
+      cannot = "your first mate is paused";
+      inbox.markDelivered([row?.id ?? 0]);
+      supervisor.reconcileCutOffs();
+      await tick();
+      expect(tasks.get(task.id)?.status).toBe("open");
+
+      inbox.release([row?.id ?? 0]);
+      supervisor.reconcileCutOffs();
+      await tick();
+      expect(tasks.get(task.id)?.status).toBe("active");
+      expect(inbox.allFor(FIRSTMATE_RECIPIENT)).toEqual([]);
+      expect(notes()).toContain(
+        "started without applying your standing directions: your first mate is paused",
+      );
     });
 
     // Intent: INF-3060's review (a quit is not a failed start). The first
@@ -236,7 +265,7 @@ describe("the task graph (R1)", () => {
       tasks.graph.link(base.id, task.id, "blocks", "firstmate");
       const row = supervisor.facts.crewStatus(task.id)[0];
       expect(row?.status).toBe("could not start");
-      expect(row?.gate?.split(" · ")[0]).toBe(
+      expect(row?.gate?.split("\u2003")[0]).toBe(
         `Could not start. Claude is not signed in here. Also: Waiting for ${base.key}`,
       );
       expect(await supervisor.moves.requestMove(task.id, { by: "firstmate" })).toEqual({

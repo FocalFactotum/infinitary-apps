@@ -2,9 +2,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { build, type Plugin } from "vite";
 import { openModuleRunner, REPO_ROOT } from "./moduleRunner.ts";
-import { staleGeneratedFile } from "./github-errors.ts";
+import { printErrors, staleGeneratedFile } from "./github-errors.ts";
 import { COMPILED_PATH, inlineCatalogPlugin } from "./generate-messages.ts";
-import { HOST_MODULES, PHONE_CARD_CATALOG, PHONE_CARD_CATALOG_GLOBAL } from "./phone-card-modules.ts";
+import { HOST_MODULES, PHONE_CARD_CATALOG, PHONE_CARD_CATALOG_GLOBAL, strayModules } from "./phone-card-modules.ts";
 import { ANDROID_ASSETS, ANDROID_WEBVIEW_TARGET } from "./phone-android.ts";
 
 /**
@@ -15,12 +15,11 @@ const directory = join(REPO_ROOT, "ios/Infinitary/InfinitaryApp/CardAssets");
 /** The Android app's copy, built for the Android System WebView's Chromium (docs/android-build.md, "Generated files"). */
 const androidDirectory = join(REPO_ROOT, ANDROID_ASSETS, "cards");
 const check = process.argv.includes("--check");
+/** Writes a bundle; with `--check` writes none, so only the committed record below is compared. */
 function keep(name: string, contents: string | Buffer, into = directory) {
-  const path = join(into, name);
-  const bytes = Buffer.from(contents);
-  if (check) {
-    if (!readFileSync(path).equals(bytes)) throw staleGeneratedFile(relative(REPO_ROOT, path), "node scripts/generate-phone-cards.ts");
-  } else { mkdirSync(into, { recursive: true }); writeFileSync(path, bytes); }
+  if (check) return;
+  mkdirSync(into, { recursive: true });
+  writeFileSync(join(into, name), contents);
 }
 /** The repository files each iPhone script is built from, by file name, which the phone chooser reads. */
 const modules: Record<string, string[]> = {};
@@ -46,6 +45,17 @@ function sharedCatalogPlugin(): Plugin {
     },
   };
 }
+/**
+ * The repository file a module id names. Undefined for a plugin's virtual module, which starts with a NUL byte, an
+ * external, which is the catalog file's global, and a dependency, which is no file a change edits. An import's query
+ * (`?raw`) names no file.
+ */
+function repoFile(id: string): string | undefined {
+  if (id.startsWith("\0") || id.startsWith(`${PHONE_CARD_CATALOG_GLOBAL}.`)) return undefined;
+  const path = relative(REPO_ROOT, id.replace(/\?.*$/, ""));
+  return path.startsWith("..") || path.includes("node_modules/") ? undefined : path;
+}
+const repoFiles = (ids: readonly string[]) => ids.map(repoFile).filter((path) => path !== undefined);
 const globals = Object.fromEntries(Object.values(SHARED_MODULES).map((name) => [`${PHONE_CARD_CATALOG_GLOBAL}.${name}`, `${PHONE_CARD_CATALOG_GLOBAL}.${name}`]));
 /**
  * One page's script, bundled from its entry as one readable classic script. The catalog file carries the catalog whole
@@ -53,9 +63,20 @@ const globals = Object.fromEntries(Object.values(SHARED_MODULES).map((name) => [
  */
 async function bundle(entry: string, name: string, file: string, target = "safari18", into = directory) {
   const catalog = file === PHONE_CARD_CATALOG;
+  const imports = new Map<string, readonly string[]>();
+  const readImports: Plugin = {
+    name: "phone-card-imports",
+    generateBundle() {
+      for (const id of this.getModuleIds()) {
+        const path = repoFile(id);
+        const module = this.getModuleInfo(id);
+        if (path && module) imports.set(path, repoFiles([...module.importedIds, ...module.dynamicallyImportedIds]));
+      }
+    },
+  };
   const result = await build({
     configFile: false, root: REPO_ROOT, logLevel: "error",
-    plugins: [catalog ? inlineCatalogPlugin(REPO_ROOT) : sharedCatalogPlugin()],
+    plugins: [catalog ? inlineCatalogPlugin(REPO_ROOT) : sharedCatalogPlugin(), readImports],
     resolve: { alias: { "@shared": join(REPO_ROOT, "src/shared") } },
     build: { write: false, minify: false, target, lib: {
       entry: join(REPO_ROOT, "ios/Infinitary/CardRuntime", entry), name, formats: ["iife"],
@@ -65,11 +86,16 @@ async function bundle(entry: string, name: string, file: string, target = "safar
   });
   const chunk = Array.isArray(result) ? result[0]?.output[0] : undefined;
   if (chunk?.type !== "chunk") throw new Error(`The phone bundle ${file} produced no script`);
+  const carried = repoFiles(chunk.moduleIds).sort();
+  if (!catalog) {
+    const strays = strayModules(join("ios/Infinitary/CardRuntime", entry), carried, imports);
+    if (strays.length) {
+      printErrors(strays, { title: "Not card code" });
+      throw new Error(`${file} would carry modules that are not card code`);
+    }
+  }
   keep(file, chunk.code, into);
-  // A plugin's virtual module starts with a NUL byte, an external is the catalog file's global, an import's query
-  // (`?raw`) names no file, and a dependency is no file a change edits.
-  if (into === directory) modules[file] = chunk.moduleIds.filter((id) => !id.startsWith("\0") && !id.startsWith(`${PHONE_CARD_CATALOG_GLOBAL}.`))
-    .map((id) => relative(REPO_ROOT, id.replace(/\?.*$/, ""))).filter((path) => !path.startsWith("..") && !path.includes("node_modules/")).sort();
+  if (into === directory) modules[file] = carried;
 }
 for (const [target, into] of [["safari18", directory], [ANDROID_WEBVIEW_TARGET, androidDirectory]] as const) {
   await bundle("cardCatalog.ts", PHONE_CARD_CATALOG_GLOBAL, PHONE_CARD_CATALOG, target, into);
@@ -77,7 +103,13 @@ for (const [target, into] of [["safari18", directory], [ANDROID_WEBVIEW_TARGET, 
   // INF-3830 piece 2: the parent page of each of the captain's panels, built from the desktop's frame controller.
   await bundle("panelHost.ts", "PhonePanelHost", "PanelHost.generated.js", target, into);
 }
-keep(HOST_MODULES, `${JSON.stringify(modules, null, 2)}\n`, REPO_ROOT);
+// --files-only is a build writing its files: the committed record is a change's own to write.
+if (!process.argv.includes("--files-only")) {
+  const record = `${JSON.stringify(modules, null, 2)}\n`;
+  if (!check) writeFileSync(join(REPO_ROOT, HOST_MODULES), record);
+  else if (readFileSync(join(REPO_ROOT, HOST_MODULES), "utf8") !== record)
+    throw staleGeneratedFile(HOST_MODULES, "node scripts/generate-phone-cards.ts");
+}
 const runner = await openModuleRunner();
 try {
   const { frameFontFileNames } = await runner.import<{ frameFontFileNames(): string[] }>(join(REPO_ROOT, "src/renderer/src/plugins/frames/frameStylesheet.ts"));

@@ -30,8 +30,8 @@ import kotlin.math.abs
  * panel once a rule is saved and the Batches panel on a batched project.
  * Completion: the tab is absent with no panel; a library file the build did not make leaves the panel's place saying so
  * and none of its code runs; the panel draws, reads the board and the computer's music, follows a write, runs one press
- * exactly once, comes back to a computer that started again with a re-read, stays folded across a relaunch, shows the
- * computer's stop as a dot on the title's line whose details hold Retry, and leaves with the tab once removed; as on the
+ * exactly once, comes back to a computer that started again with a re-read, draws again after a new link joins the
+ * same computer, stays folded across a relaunch, shows the computer's stop as a dot on the title's line whose details hold Retry, and leaves with the tab once removed; as on the
  * desktop, it starts no sound before its first tap, which the computer keeps as its press, so its page after the
  * relaunch may start sound with no tap while its note on Home still may not (docs/live-prototype-security.md, "Sound"); its title
  * row's buttons ask it and put its note on Home, which follows a write while it shows, counts a second put-up and leaves
@@ -72,7 +72,7 @@ class PanelsTabJourney : TalkJourney() {
         relaunch()
         pressCtrl(KeyEvent.KEYCODE_4)
         val title = wordsIn(requireVisible(header("phone-tally"), "the tally's title", 20_000))
-        requireThat(title.contains("TALLY"), "Its title: $title")
+        requireThat(title.contains("Tally"), "Its title: $title")
         requireThat(pageParts().none { it.words.equals("yours", ignoreCase = true) }, "The captain's own panel names no owner")
         requireWordsOnPage("Tally 0", "The panel draws", 60_000)
         requireWordsOnPage("Sound refused", "A panel never tapped in starts no sound as its page loads", 20_000)
@@ -101,6 +101,19 @@ class PanelsTabJourney : TalkJourney() {
         requireWordsOnPage("Tally 41", "The write made while Panels was away shows", 20_000)
         pressPage("Add one")
         requireWordsOnPage("Tally 42", "The press adds one after the return", 20_000)
+        // A new link for the computer already joined connects afresh, and the panel draws on the new connection.
+        tap(By.res("settings-button"))
+        tapSettingsRow("settings-computer")
+        tap(By.res("add-computer"))
+        join(linkFrom("link"))
+        tab("panels")
+        requireVisible(header("phone-tally"), "the tally's title after joining again", 20_000)
+        requireWordsOnPage("Tally 42", "Joined again, the panel draws under its title", 30_000)
+        // A page still on the connection the join stopped would show its last tally and never hear the computer again.
+        home("panel-write")
+        requireWordsOnPage("Tally 41", "Joined again, the panel hears the computer", 20_000)
+        pressPage("Add one")
+        requireWordsOnPage("Tally 42", "Joined again, the panel's press reaches the computer", 20_000)
 
         tap(header("phone-tally"))
         requireSoon("Folded, the panel's body leaves the column") { pageAt("Tally 42") == null }
@@ -131,7 +144,11 @@ class PanelsTabJourney : TalkJourney() {
         mark.tapWhenStill()
         val retry = requireVisible(By.res("panel-status-phone-tally/retry"), "the details' Retry", 20_000)
         picture("panels-stopped-details")
-        retry.tapWhenStill()
+        // INF-20467's plan: only the computer can restart the work, so Retry shows it is working until the answer.
+        whileHeld("inf:plugins:retry", press = { retry.tapWhenStill() }) {
+            requireWords(By.res("panel-status-phone-tally/retry"), "Working…", "Retry at the tap")
+            picture("panels-retry-working")
+        }
         requireThat(waitForGone(By.res("panel-status-phone-tally"), 30_000), "Retry took the dot away")
         var retried = JSONObject()
         requireSoon("Retry lifted the stop on the computer: $retried") { retried = home("panel-state", method = "GET"); retried.isNull("stopped") }
@@ -170,7 +187,7 @@ class PanelsTabJourney : TalkJourney() {
         requireVisible(panelsTabSelector(), "the Panels tab for Automation", 30_000)
         pressCtrl(KeyEvent.KEYCODE_4)
         val automation = wordsIn(requireVisible(header("automation"), "the Automation panel's title", 20_000))
-        requireThat(automation.contains("AUTOMATION"), "Its title: $automation")
+        requireThat(automation.contains("Automation"), "Its title: $automation")
         requireThat(pageParts().none { it.words.equals("yours", ignoreCase = true) }, "No owner word beside Automation")
         requireSoon("The Automation panel draws the saved rule", 60_000) { pageParts().any { it.words.startsWith("Morning summary") } }
         requireAbsent(header("now"), "Tasks stays its own tab")

@@ -1,4 +1,5 @@
 import type { OpenEffect } from "@shared/cards";
+import { said, saidLine } from "@shared/i18n/said";
 import { isHostAssessment } from "@shared/planCritique";
 import { assignedToFirstmate } from "@shared/routingPolicy";
 import { READER_HOLD } from "@shared/sql";
@@ -138,6 +139,8 @@ export type SettleRefusal = {
   tasks: SettleTaskRef[];
   ways: SettleWay[];
   text: string;
+  /** Only missing live proof holds this merge (`mergeGate`). */
+  unproved?: true;
 };
 
 function settleRef(record: TaskRecord | undefined, fallbackId: string): SettleTaskRef {
@@ -454,15 +457,18 @@ export class TaskGraph {
    * own title. `servedTaskTitle` reads it.
    */
   titleOrigins(id: string): TaskRecord[] {
-    const origins: TaskRecord[] = [];
-    const seen = new Set<string>();
+    return this.startAgainLine(id).flatMap((record) => this.discoveredOrigins(record.id));
+  }
+
+  /** This task, then each dropped one Start again made it from, newest first. */
+  startAgainLine(id: string): TaskRecord[] {
+    const line = new Map<string, TaskRecord>();
     let current = this.writer.store.get(id);
-    while (current && !seen.has(current.id)) {
-      seen.add(current.id);
-      origins.push(...this.discoveredOrigins(current.id));
+    while (current && !line.has(current.id)) {
+      line.set(current.id, current);
       current = this.startedAgainFrom(current);
     }
-    return origins;
+    return [...line.values()];
   }
 
   /**
@@ -526,7 +532,72 @@ export class TaskGraph {
    * (INF-5647).
    */
   linkMergeStep(taskId: string, mergedId: string, at: number, filed: boolean): boolean {
+    // One link of a type joins two tasks, and `continuations` reads only the
+    // host's: a finding the merge itself starts takes the host's link, while
+    // the first mate's `linked` line still says where it was found.
+    const standing = this.linksFrom(taskId).find(
+      (link) => link.type === "discovered-from" && link.toId === mergedId,
+    );
+    if (standing?.actor === "firstmate" && this.namedFound(taskId, mergedId) !== undefined)
+      this.writer.links.delete(taskId, mergedId, "discovered-from");
     return this.insertLink(taskId, mergedId, "discovered-from", "host", at, false, at, { filed });
+  }
+
+  /**
+   * Record that the first mate named `changeId` as the change whose story
+   * left a finding open that `taskId` holds, so that change's merge card
+   * lists the task (`SettleFacts.followupNotice`). Its `linked` line saves
+   * whether the finding is what the task was `filed` for, or a task that
+   * already existed holds it, whose own origin stays its own. The link only
+   * says where: like every discovered-from link it holds no start, close or
+   * merge. False when a discovered-from link already joins the two.
+   */
+  linkFound(taskId: string, changeId: string, filed: boolean): boolean {
+    const task = this.writer.mustGet(taskId);
+    const change = this.writer.mustGet(changeId);
+    // A board row tells the two by the link's time (`Graph.filedFrom`): the
+    // task's own for one filed for the finding, always later for the other,
+    // even when both writes fall in one millisecond.
+    const at = this.writer.now();
+    const createdAt = filed ? task.createdAt : Math.max(at, task.createdAt + 1);
+    const run = this.writer.write(() => {
+      const created = this.insertLink(
+        taskId,
+        changeId,
+        "discovered-from",
+        "firstmate",
+        at,
+        false,
+        createdAt,
+        { filed },
+      );
+      if (created) {
+        const line = saidLine(
+          said("recordNoteTaskHoldsFinding", { title: change.title, key: keyOrId(change) }),
+        );
+        this.writer.addEvent({
+          taskId,
+          at,
+          actor: "firstmate",
+          kind: "note",
+          text: line.text,
+          data: { said: line.said },
+          ref: changeId,
+          feed: false,
+        });
+      }
+      return created;
+    });
+    return run();
+  }
+
+  /**
+   * What the first mate said of a link by naming the change (`linkFound`):
+   * true for a task filed for the finding, false for one that already
+   * existed, undefined for any other link.
+   */
+  namedFound(taskId: string, changeId: string): boolean | undefined {
+    return this.writer.events.linkFiled(changeId, taskId, "discovered-from", "firstmate");
   }
 
   /**
@@ -886,6 +957,32 @@ export class TaskGraph {
     if (!builtOn) return undefined;
     const base = this.tasks.resolve(builtOn.task);
     return base ? { task: base, branch: builtOn.branch, head: builtOn.head } : undefined;
+  }
+
+  /**
+   * When a merge approval stopped each wait it answers from holding this
+   * task's start (docs/task-graph.md, "A part that starts at approval"), by
+   * the wait's id: the approval the task started on, or while it has not
+   * started the one that answers it now. A wait that approval's own base
+   * carries needed each approval down to it. Empty where the kept approval
+   * no longer covers the version the task started on.
+   */
+  approvalAnsweredAt(record: Pick<TaskRecord, "id" | "shape">): Map<string, number> {
+    const answered = new Map<string, number>();
+    const base = record.shape?.built_on
+      ? this.startedOn(record)
+      : this.approvedPrerequisite(record);
+    const needs = this.needsMerge(record);
+    let part = base;
+    let at = 0;
+    while (part && !answered.has(part.task.id) && !needs.has(part.task.id)) {
+      const approval = part.task.delivery?.mergeAuthorization;
+      if (!approval || !approvalCovers(approval, part.head)) break;
+      at = Math.max(at, approval.at);
+      answered.set(part.task.id, at);
+      part = this.startedOn(part.task);
+    }
+    return answered;
   }
 
   /**
@@ -1433,11 +1530,12 @@ export class TaskGraph {
 
   /** Whether an open side-effect task's moment is a tag ("A side-effect task"). */
   static startsAtTag(record: Pick<TaskRecord, "status" | "shape">): boolean {
-    return (
-      record.status === "open" &&
-      record.shape?.side_effect === true &&
-      record.shape.side_effect_moment === "tag"
-    );
+    return record.status === "open" && TaskGraph.tagMoment(record);
+  }
+
+  /** Whether a side-effect task's moment is a tag, whatever its status. */
+  static tagMoment(record: Pick<TaskRecord, "shape">): boolean {
+    return record.shape?.side_effect === true && record.shape.side_effect_moment === "tag";
   }
 
   /**

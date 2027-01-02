@@ -15,6 +15,7 @@ import {
   targets,
   majority,
   type Pair,
+  voted,
 } from "./cases";
 import { cutoff, snapshot } from "./history";
 import { journal, keyOf, label } from "./label";
@@ -47,8 +48,7 @@ function freeze(dir: string, pairs: Pair[]) {
     snapshot,
     cutoff,
     model,
-    merge: "merge14",
-    reading: "reading11",
+    ...voted,
     tokens: spent(),
     readings: Object.fromEntries(
       [...kept].filter(([id]) => active.has(id)).map(([id, r]) => [id, r.reading]),
@@ -132,7 +132,7 @@ export async function main([command, path]: string[]) {
     })
   )
     throw Error("Development only");
-  if (command === "e4b-label" || command === "e4b-rebuild" || command === "e4b-inspect") {
+  if (command === "e4b-label" || command === "e4b-rebuild" || command === "e4b-inspect" || command === "e4b-prepare") {
     if (!path && command !== "e4b-inspect")
       throw Error("Name an existing output directory outside git");
     const { fresh } = await import("./fresh");
@@ -180,5 +180,5 @@ export async function main([command, path]: string[]) {
     );
     return;
   }
-  throw Error("Use inspect, label, freeze, rebuild, e4b-inspect, e4b-label or e4b-rebuild");
+  throw Error("Use inspect, label, freeze, rebuild, e4b-inspect, e4b-label, e4b-prepare or e4b-rebuild");
 }

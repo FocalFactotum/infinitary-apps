@@ -74,6 +74,15 @@ data class PhonePanel(
     /** Its page can change what the phone shows while nobody sees it: it says whether it shows, or puts a card on Home. */
     val actsOutOfSight: Boolean get() = ownPresence || cardViews.isNotEmpty()
 
+    /**
+     * Whether its page has a use for this push: one of the reads it declares hears it ([PhonePanelRequest.readPushes]), or
+     * it is a change to the panel's own store. A page is handed no other.
+     */
+    fun hears(push: PhonePanelPush): Boolean {
+        if (push.channel == PhonePanelPush.STORE) return push.payload["extensionId"].text == id
+        return (if (sql.isEmpty()) reads else reads + "sql").any { push.channel in PhonePanelRequest.readPushes[it].orEmpty() }
+    }
+
     /** One of the app's own panels, whose files come from `inf:plugins:app-panel-files`. */
     val isApp: Boolean get() = source == PhoneAppPanelList.SOURCE
 
@@ -221,12 +230,20 @@ data class PhonePanelHeaderButton(val id: String, val icon: String, val label: S
     }
 }
 
-/** The part of the computer's layout the phone reads: which panels its rails hide and where each one sits. */
+/**
+ * The part of the computer's layout the phone reads: which panels its rails hide, where each one sits and the projects
+ * each one shows in.
+ */
 data class PhonePanelLayout(
     val hiddenPanels: Map<String, Boolean> = emptyMap(),
     val placements: Map<String, PhonePanel.Placement> = emptyMap(),
     val panelOrder: List<String>? = null,
     val arrangement: Arrangement? = null,
+    /**
+     * Each panel's projects by panel id (docs/project-focus.md, "Panels and the focus"); a panel with no entry is on All
+     * projects, and so is every panel of a computer that sends none.
+     */
+    val panelProjects: Map<String, List<String>> = emptyMap(),
 ) {
     data class Side(val top: List<String>, val bottom: List<String>)
     data class Arrangement(val left: Side, val right: Side)
@@ -253,7 +270,10 @@ data class PhonePanelLayout(
             val arrangement = layout["arrangement"]?.takeUnless { it is JsonNull }?.let { value ->
                 Arrangement(side(value["left"]) ?: return null, side(value["right"]) ?: return null)
             }
-            return PhonePanelLayout(hidden, placements, order, arrangement)
+            val projects = layout["panelProjects"]?.takeUnless { it is JsonNull }?.let { value ->
+                (value as? JsonObject ?: return null).mapValues { (_, held) -> ids(held) ?: return null }
+            } ?: emptyMap()
+            return PhonePanelLayout(hidden, placements, order, arrangement, projects)
         }
     }
 }
@@ -303,6 +323,27 @@ object PhonePanelOrder {
         val byId = LinkedHashMap<String, PhonePanel>().apply { for (panel in drawable) putIfAbsent(panel.id, panel) }
         return column(layout, panels.map { Panel(it.id, it.placement, it.order) }).mapNotNull { byId[it] }
     }
+
+    /**
+     * The desktop's `panelShowsIn` (src/shared/panelProjects.ts): a panel not hidden shows with no focus, on All projects
+     * (no list), or when its list holds the focus. The focus is the held one (`PhoneProjectFocus.held`), so an archived or
+     * removed project's id in a list matches nothing.
+     */
+    fun showsIn(hidden: Boolean, projects: List<String>?, focus: String?): Boolean =
+        !hidden && (focus == null || projects == null || focus in projects)
+
+    /** The panels of [shown] the focus leaves in the column, in its order, as the computer's rails draw them under it. */
+    fun inFocus(shown: List<PhonePanel>, layout: PhonePanelLayout, focus: String?): List<PhonePanel> =
+        shown.filterNot { offForFocus(it.id, layout, focus) }
+
+    /**
+     * The desktop's `offForFocus`: the focus alone keeps the panel out of the column. One the computer hides is hidden,
+     * not off for the focus.
+     */
+    fun offForFocus(id: String, layout: PhonePanelLayout, focus: String?): Boolean {
+        val hidden = layout.hiddenPanels[id] == true
+        return !hidden && !showsIn(hidden, layout.panelProjects[id], focus)
+    }
 }
 
 /** The computer's panels as the phone holds them, decoded leniently so one panel the phone cannot read leaves the others. */
@@ -331,7 +372,18 @@ object PhoneAppPanelList {
 }
 
 /** One of the computer's pushes a panel's page hears (`PhonePanelRequest.pushes`). */
-data class PhonePanelPush(val channel: String, val payload: JsonElement)
+data class PhonePanelPush(val channel: String, val payload: JsonElement) {
+    /**
+     * The push as JSON, written once however many pages are handed it. A card list takes tens of milliseconds, so never on
+     * the UI thread ([PhonePanelHandover]).
+     */
+    internal val written: String by lazy { PhoneJson.write(PhoneJson.obj("channel" to JsonPrimitive(channel), "payload" to payload)) }
+
+    companion object {
+        /** The channel of a change to a panel's store, which names its panel (`extensionId`). */
+        internal const val STORE = "inf:plugins:db"
+    }
+}
 
 /** One file the phone serves a panel's frame: its bytes and the `sha256-<base64>` pin its import map carries. */
 class PhonePanelFile(val data: ByteArray, val integrity: String) {

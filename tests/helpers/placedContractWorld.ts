@@ -8,6 +8,7 @@ import { DevicePairing } from "../../src/core/devices/pairing";
 import type { CoreDispatch } from "../../src/core/dispatcher";
 import { CoreEventBus } from "../../src/core/events";
 import { joinHome } from "../../src/core/helper/join";
+import type { OutboxTransportFactory } from "../../src/core/helper/outboxWriter";
 import { PlacedTasks } from "../../src/core/helper/placedTasks";
 import { type HelperRun, startHelper } from "../../src/core/helper/run";
 import { SessionHost } from "../../src/core/helper/sessionHost";
@@ -28,6 +29,7 @@ import {
 import { computerSelectors } from "./accountSelectors";
 import { claimedPort } from "./claimedPort";
 import { freshDatabase } from "./database";
+import { heldTools } from "./fakeSession";
 import { scratchDir } from "./scratchDirs";
 import {
   CONTRACT_TOOL,
@@ -87,7 +89,7 @@ const lookUpThere = crewmateTool({
  * crew carries among a crewmate's callbacks (`crewToolHooks.ts`).
  */
 function callbacksOf(spec: SessionSpec): CrewmateToolDelegate {
-  const tool = spec.tools.find((each) => each.name === CONTRACT_TOOL);
+  const tool = heldTools(spec).find((each) => each.name === CONTRACT_TOOL);
   return {
     ...spec.callbacks,
     ...(spec.actionGate ? { actionGate: spec.actionGate } : {}),
@@ -126,6 +128,8 @@ export async function placedContractWorld<T extends Pick<ContractWorld, "factory
     conversations?: Parameters<typeof startHelper>[0]["conversations"];
     /** The work computer's own administrator policy (`SessionHostOptions.policy`). */
     policy?: () => EffectivePolicy;
+    /** Where the computer's outbox writes run (`PlacedTasks`): a thread of their own when absent. */
+    outbox?: OutboxTransportFactory;
   } = {},
 ) {
   const db = freshDatabase();
@@ -231,7 +235,7 @@ export async function placedContractWorld<T extends Pick<ContractWorld, "factory
       options.conversations ??
       (async ({ dataDir: dir, ask, homeChanges, homeVersion }) => {
         const host = new SessionHost({
-          tasks: new PlacedTasks(dir),
+          tasks: new PlacedTasks(dir, undefined, options.outbox),
           ask,
           // What the home's welcome listed, as the work mode hands it on.
           ...(homeChanges ? { homeChanges } : {}),
@@ -262,7 +266,8 @@ export async function placedContractWorld<T extends Pick<ContractWorld, "factory
   const factory: SessionFactory = {
     backend: there.backend,
     controlProfile: there.controlProfile,
-    open: (spec) => there.open({ ...spec, callbacks: callbacksOf(spec) }),
+    // The home asks each open for its app commands; the contract's own tool runs beside them.
+    open: (spec) => there.open({ ...spec, appCommandTool: true, callbacks: callbacksOf(spec) }),
   };
   return {
     ...inner,

@@ -62,8 +62,12 @@ With two projects or more, **Filter** at the right of the top bar focuses the ph
 
 - **Home** shows your cards, one at a time; swipe to the next.
   Answer a card on the phone as you would on your computer.
+  After a tap that closes a card, **Undo** waits 4 seconds there too, and leaving the app sends your choice at once; see [Taking back a choice](/cards-and-decisions/#taking-back-a-choice).
+  **Critique**, **Advise** and **Review carefully** have their small arrow there too: tap it, or hold the button, to choose the model.
+  When a card asks you to sign in on a task's browser, you can do that on the phone too; see [From your phone or tablet](/the-crews-browser/#from-your-phone-or-tablet).
 - **Tasks** lists your tasks in the same groups as your computer, such as **Waiting on you**, **Working** and **Queued**.
   Tap a task to open its card or its record, where you can start or continue it.
+  At its top, **Your asks** lists each of your messages that started work, newest first, with its tasks under it; tap a task to open its record, or the done line to see finished ones.
 - **Activity** shows what happened, newest at the bottom.
 
 When your panels are on, a fourth tab, **Panels**, shows them one under another.
@@ -92,7 +96,7 @@ It is off by default and saved on that iPhone or iPad only.
 - Swipe the other way to put a note aside, press the card's single other button, or open a menu above the arrows when the card has more than one other button or a red choice.
 - A swipe alone never presses a red choice, a choice answered on your computer, a Secrets action, or a default with an unanswered required question.
 - A bookmark slides out from behind the card and names the choice before you let go; when a swipe cannot decide, the reason shows at the top of the screen in place of the tabs.
-- **Undo** holds a swiped answer on your phone for 4 seconds before sending it.
+- **Undo** holds a swiped answer on your phone for 4 seconds before sending it, as it does a tapped one.
 
 With **Swipe to decide** on, use the arrows under the card or the count menu to move between cards without answering them.
 
@@ -115,7 +119,7 @@ They sit under the card they came from, newest card first; tap a card's title to
 ## Where a task's time went
 
 In a task's record, **Timeline** comes after **Info** and shows where the task's time went, from when it was created to when it closed, or to now.
-Each lane - Working, Checks, Review, Waiting on you, Waiting in line, Merging and Nothing recorded - shows its stretches on one clock with its total; tap a lane to list its stretches.
+Each lane - Working, Checks, Review, Waiting on you, Waiting on other work, Waiting for Start, Waiting in line, Merging and Nothing recorded - shows its stretches on one clock with its total; tap a lane to list its stretches. The waits before a start say why the task had not begun: it needed other work first, nobody had asked for its start yet, or it stood in line for its turn.
 
 ## Your phone's own theme
 
@@ -130,6 +134,7 @@ With several computers, **Yours** lists the themes from each of them, and the on
 
 Settings → Appearance → **Group crew animation** on your iPhone or iPad is its own.
 Choose **By computer**, **By project** or **No grouping**, which seats every crewmate around your first mate.
+**By computer** also gives the crew in cloud sandboxes a group for each provider, such as **E2B**.
 Your computer and your other devices keep their own choice, and a crewmate on a computer out of reach stays with that computer.
 It starts with your computer's choice.
 
@@ -195,8 +200,17 @@ No action answers a card or changes your work.
 ## Settings on the phone
 
 The phone's Settings has two sides, chosen at its top.
-**First mate** holds your computer's settings: its row, then **Projects**, **Intelligence**, **Runbooks**, **Usage**, **Automation** and **Integrations**, in your computer's own words.
+**First mate** holds your computer's settings: its row, then **Projects**, **Intelligence**, **Runbooks**, **Usage**, **Automation**, **Integrations** and **Community**, in your computer's own words.
 Your computer's page also says what this phone can do there, shows Infinitary on that computer and holds **Tailscale in this app**.
+Under **Intelligence**, press an account to sign in to it again, rename it, pause it or disconnect it, or press **Connect another subscription**.
+Your computer finishes each sign-in and keeps it; your phone keeps nothing.
+Your phone asks for Face ID, your fingerprint or your passcode before it connects, renews or disconnects a subscription, so set a passcode on it first.
+When your first mate has no subscription yet, the phone's home leads with **Connect a subscription to begin**.
+**Community** has three sides: **Find** searches the runbooks and panels people share, **Added** updates or removes the ones you added, and **Mine** shares what you made or takes it back.
+In **Mine**, a shared item says which copy changed since you last shared it: yours, the one on GitHub, or both.
+**What changed** tells it in words, and **Bring it in** or **Bring together** starts a crewmate that asks you on a card before your copy changes.
+Under **Find**, press an item to open its page, with what is in it, a panel's picture, its versions and **Report**.
+Adding, sharing and taking back each ask you on a card first, the same card as on your computer.
 **This phone** (**This iPad** on an iPad) holds the device's own: **Notifications**, **Appearance**, **Secrets approvals** and **About**, with the app's version and our privacy policy.
 Once your phone has joined a computer, the phone's own words name that computer, as in "Studio Mac mini is out of reach", instead of saying "your computer".
 When your computer has an update ready, the phone can start it, after it asks you first.

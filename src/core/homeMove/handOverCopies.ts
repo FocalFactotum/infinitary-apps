@@ -1,10 +1,14 @@
 import { copyFileSync, cpSync, existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { olderPieces } from "../files/heldTogether";
 import { kindAt, walk } from "../files/noFollow";
 import { git } from "../workspace/git";
 import { gitPath } from "../workspace/linkFiles";
+import { localFetch } from "../workspace/localFetch";
 import { OPERATION_UNDER_WAY } from "../workspace/operationUnderWay";
+import { markCheckout } from "../workspace/ownCopy";
+import { withScratchIndex } from "../workspace/scratchIndex";
 import { packWork, unpackWork } from "../workspace/workMove";
 import { worktreeAdmin } from "../workspace/worktreeLink";
 import type { HandOverJournal } from "./handOverJournal";
@@ -35,16 +39,13 @@ async function readCopy(copy: string): Promise<Reading> {
   const branch = await git(copy, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "");
   const gitDir = await git(copy, ["rev-parse", "--absolute-git-dir"]);
   const index = join(gitDir, "index");
-  const scratch = join(gitDir, `infinitary-hand-over-index-${process.pid}`);
-  try {
+  return withScratchIndex(copy, async (scratch) => {
     if (existsSync(index)) copyFileSync(index, scratch);
     const env = { GIT_INDEX_FILE: scratch };
     const indexTree = await git(copy, ["write-tree"], { env });
     await git(copy, ["add", "--all", "--", "."], { env });
     return { head, branch, indexTree, workTree: await git(copy, ["write-tree"], { env }) };
-  } finally {
-    await rm(scratch, { force: true });
-  }
+  });
 }
 
 function same(a: Reading, b: Reading): boolean {
@@ -63,31 +64,6 @@ async function hasRef(repo: string, ref: string): Promise<string | null> {
 /** The project folder's own git folder, where its worktrees and refs are kept. */
 async function gitDirOf(project: string): Promise<string> {
   return git(project, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-}
-
-/**
- * Fetches one object of the copy into `ref` of the project folder. It is
- * fetched from the project's side rather than pushed from the copy: a push
- * to the folder a clone's remote names also writes that remote's tracking
- * ref in the clone on some git versions, which no step notes or takes back.
- * The index's tree is on no ref: protocol v2 lets a fetch ask for any
- * object, while v0, which a person's git config may pin, refuses one no ref
- * advertises, and git hands no -c setting to a local fetch's upload-pack,
- * so v2 is asked for here.
- */
-async function fetchInto(project: string, copy: string, object: string, ref: string) {
-  await git(project, [
-    "-c",
-    "protocol.version=2",
-    "fetch",
-    "--quiet",
-    "--no-tags",
-    "--no-write-fetch-head",
-    "--no-recurse-submodules",
-    "--no-auto-maintenance",
-    copy,
-    `${object}:${ref}`,
-  ]);
 }
 
 /**
@@ -119,7 +95,7 @@ async function carryObjects(
         journal.folder(dirname(log));
         journal.made(log);
       }
-      await fetchInto(project, copy, reading.head, ref);
+      await localFetch(project, copy, [`${reading.head}:${ref}`]);
     }
   }
   // git leaves the temporary refs' folder behind once they go, so it is noted as a folder made.
@@ -131,7 +107,7 @@ async function carryObjects(
   ] as const) {
     const ref = `${temporary}-${name}`;
     if ((await hasRef(project, ref)) !== null) await git(project, ["update-ref", "-d", ref]);
-    await fetchInto(project, copy, object, ref);
+    await localFetch(project, copy, [`${object}:${ref}`]);
     await git(project, ["update-ref", "-d", ref]);
   }
 }
@@ -239,6 +215,7 @@ async function unpackAnew(
   journal.folder(dirname(admin));
   journal.made(admin);
   await git(project, ["worktree", "add", copy, before.branch]);
+  await markCheckout(copy, task);
   await unpackWork(copy, pack, {});
   const after = await readCopy(copy);
   if (!same(before, after)) throw new Error("it did not read the same after it was unpacked");
@@ -302,9 +279,11 @@ export const TASK_FOLDERS = [
  * Brings a task's folders on the service into the first mate's own for it.
  * A file only one side holds lands where it is; where both hold one, the
  * service's, where the conversation ran, takes the place and the first
- * mate's copy goes aside under `aside`. Nothing is written over. The walk
- * never follows a link (`walk`): a staged skill is a link (a junction on
- * Windows) into a working copy or a person's own skill folder, so a link
+ * mate's copy goes aside under `aside`. Nothing is written over. What of the
+ * first mate's copy only reads right with a file that goes (`olderPieces`)
+ * goes aside with it, first, so a database set aside still opens whole. The
+ * walk never follows a link (`walk`): a staged skill is a link (a junction
+ * on Windows) into a working copy or a person's own skill folder, so a link
  * moves as a link and only two real folders are walked.
  */
 export async function bringTaskFolders(
@@ -314,17 +293,33 @@ export async function bringTaskFolders(
   journal: HandOverJournal,
 ): Promise<void> {
   const folders = new Set<string>(TASK_FOLDERS);
+  const brought = (name: string) => folders.has(name.split("/")[0] as string);
+  const under = (dir: string, name: string) => join(dir, ...name.split("/"));
+  const arriving: string[] = [];
+  await walk(from, async ({ name, kind }) => {
+    if (!brought(name)) return false;
+    if (kind !== "folder") arriving.push(name);
+    // A folder only the service holds comes whole; its name alone tells a git folder's objects.
+    else if ((await kindAt(under(to, name))) !== "folder") arriving.push(`${name}/`);
+    else return true;
+    return false;
+  });
+  const older = await olderPieces(arriving, to);
+  for (const name of [...older.gitFolders, ...older.sideFiles])
+    journal.rename(under(to, name), under(aside, name));
+  // One left in the service's folder goes aside with the rest of it (`setWorkAside`).
+  const stray = new Set(older.strayLogs);
   await walk(from, async (entry) => {
-    if (!folders.has(entry.name.split("/")[0] as string)) return false;
-    const at = join(to, ...entry.name.split("/"));
+    if (!brought(entry.name) || stray.has(entry.name)) return false;
+    const at = under(to, entry.name);
     const there = await kindAt(at);
     if (there === undefined) {
-      journal.rename(join(from, ...entry.name.split("/")), at);
+      journal.rename(under(from, entry.name), at);
       return false;
     }
     if (entry.kind === "folder" && there === "folder") return true;
-    journal.rename(at, join(aside, ...entry.name.split("/")));
-    journal.rename(join(from, ...entry.name.split("/")), at);
+    journal.rename(at, under(aside, entry.name));
+    journal.rename(under(from, entry.name), at);
     return false;
   });
 }

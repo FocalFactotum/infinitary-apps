@@ -6,6 +6,7 @@ import { HERE } from "@shared/deviceNames";
 import { type ComputerReach, type DeviceView, deviceRunsWork, reachFrom } from "@shared/devices";
 import type { FmEvent } from "@shared/events";
 import { hostOfAddress } from "@shared/forge";
+import { hostOfSignInKey } from "@shared/forgeAccounts";
 import {
   type CommitIdentity,
   type ForgeBrowserSignIn,
@@ -17,6 +18,7 @@ import {
 import * as m from "@shared/i18n/messages.generated";
 import { checksModelsFree, type ModelCheck } from "@shared/modelCheck";
 import { catalogEntry, keepsOneAccount } from "@shared/providers";
+import { learnsCredits } from "@shared/quota";
 import type { SavedResetResult } from "@shared/savedResets";
 import {
   type ComputerSignIns,
@@ -31,11 +33,13 @@ import {
   signInPlace,
 } from "@shared/signIns";
 import { savedUseOn } from "../../shared/accountUseOn";
+import { NamedSignIns } from "../accounts/namedSignIns";
+import { SignInFlows } from "../accounts/signInFlows";
 import { oneAntigravityRow } from "../antigravity/oneAccount";
 import { ANTIGRAVITY_ON_COMPUTERS } from "../antigravity/placedContract";
 import { accountWords } from "../codex/savedResets";
 import type { ComputerSignInsSide } from "../computers/computers";
-import { FORGE_COMMIT_IDENTITY } from "../connection/cardCompatibility";
+import { FORGE_ACCOUNTS, FORGE_COMMIT_IDENTITY } from "../connection/cardCompatibility";
 import {
   DeviceOutOfReachError,
   type WorkDeviceContact,
@@ -46,6 +50,7 @@ import {
   contractChange,
   listsChange,
 } from "../connection/contractChanges";
+import { OrderUnansweredError } from "../connection/orderLimits";
 import type { CoreEventSink } from "../events";
 import { narrowServedThere, withoutComingSoon } from "../models/piAccountLists";
 import type { WorkDevices } from "../placed/workDevices";
@@ -72,6 +77,8 @@ import type { WorkDevices } from "../placed/workDevices";
 
 /** A computer that takes Keep going on credits for its own accounts (`computer-keep-going.md`). */
 const COMPUTER_KEEP_GOING = contractChange("computer-keep-going");
+/** A computer that takes it for its OpenCode Go accounts, and ends a refusal it holds on a Recheck (`opencode-go-credits.md`). */
+const OPENCODE_GO_CREDITS = contractChange("opencode-go-credits");
 /** A computer that runs an allowance reader for its own accounts (`allowance-reader.md`). */
 const ALLOWANCE_READER = contractChange("allowance-reader");
 /** A computer that keeps a custom connection's allowance reader (`custom-allowance-reader.md`). */
@@ -108,6 +115,8 @@ const SIGN_IN_ANOTHER = contractChange("computer-sign-in-another");
 type Running = DeviceSignInFlow & {
   /** The person's word for a project host ("GitHub"). */
   readonly name?: string;
+  /** One view named it and shows it alone: no window lists it, and no other sign-in replaces it. */
+  readonly named?: true;
 };
 
 type Said = { signIns: ComputerSignIns | null; asOf?: number; unanswered?: boolean };
@@ -155,6 +164,10 @@ export type DeviceSignInsOptions = {
 };
 
 export class DeviceSignIns {
+  /** Every sign-in a view named, the home's own included (`named-sign-ins.md`). */
+  readonly flows = new SignInFlows((flow) => this.options.emit("inf:auth:flow", flow));
+  /** The ones that run on the home itself. */
+  readonly named = new NamedSignIns(this.flows);
   private projection:
     | Record<"own" | "narrowed", Map<ComputerSignIns | null, ComputerSignIns | null>>
     | undefined;
@@ -221,17 +234,19 @@ export class DeviceSignIns {
         customApi: speaksCustomApi(this.lastVersion(device.id)?.contract ?? ""),
         ...(this.takesCustomFromHome(device.id) ? { customFromHome: true } : {}),
         keepGoing: this.takesKeepGoing(device.id),
+        ...(this.takesLearnedCredits(device.id) ? { learnedCredits: true } : {}),
         allowanceReader: this.takesAllowanceReader(device.id),
         ...(this.takesUseOn(device.id) ? { useOn: true } : {}),
         ...(this.takesNewProjectChoices(device.id) ? { allowNewProject: true } : {}),
         ...(this.takesSavedReset(device.id) ? { savedReset: true } : {}),
         ...(this.takesAutoSavedResets(device.id) ? { autoSavedResets: true } : {}),
         accountSettings: this.takesAccountSettings(device.id),
+        ...(this.takes(device.id, FORGE_ACCOUNTS) ? { forgeAccounts: true } : {}),
         ...(this.takesModelCheck(device.id) ? { modelCheck: true } : {}),
         signIns: this.narrowed(said?.signIns ?? null),
         flows: [...this.running.values()]
-          .filter((flow) => flow.deviceId === device.id)
-          .map(({ name: _name, ...flow }) => flow),
+          .filter((flow) => flow.deviceId === device.id && !flow.named)
+          .map(({ name: _name, named: _named, ...flow }) => flow),
         ...(said?.asOf !== undefined ? { asOf: said.asOf } : {}),
         ...(said?.unanswered ? { unanswered: true } : {}),
       };
@@ -348,11 +363,31 @@ export class DeviceSignIns {
     enterpriseHost?: string,
     connectedAtHome = false,
     another?: true,
+    named?: string,
   ): Promise<{ signInId: string }> {
     const device = this.computer(deviceId);
     const words = signInPlace({ ...device, onThisMac: device.onThisMac === true });
-    const signInId = randomBytes(16).toString("base64url");
+    if (named) {
+      const known = this.flows.view(named);
+      if (known) {
+        if (
+          known.deviceId !== deviceId ||
+          known.providerId !== providerId ||
+          known.accountId !== accountId
+        )
+          throw new Error("That sign-in is for another account.");
+        return { signInId: named };
+      }
+      this.flows.begin({
+        signInId: named,
+        deviceId,
+        providerId,
+        ...(accountId ? { accountId } : {}),
+      });
+    }
+    const signInId = named ?? randomBytes(16).toString("base64url");
     if (
+      !named &&
       !accountId &&
       this.takesUseOn(deviceId) &&
       (connectedAtHome ||
@@ -367,6 +402,7 @@ export class DeviceSignIns {
       target: "account",
       phase: "running",
       ...(accountId ? { accountId } : {}),
+      ...(named ? { named: true } : {}),
     });
     try {
       // An out-of-reach computer reports no version, so reach is checked before any change it must list.
@@ -423,6 +459,7 @@ export class DeviceSignIns {
     deviceId: string,
     accountId: string,
     another?: true,
+    named?: string,
   ): Promise<{ signInId: string }> {
     this.computer(deviceId);
     const account = this.said
@@ -440,6 +477,7 @@ export class DeviceSignIns {
       undefined,
       false,
       another,
+      named,
     );
   }
 
@@ -456,9 +494,12 @@ export class DeviceSignIns {
   /**
    * Starts that computer's own sign-in where a project lives (GitHub's
    * device flow) there; its code to read and its end arrive as
-   * `inf:devices:sign-in`, and `cancel` stops it.
+   * `inf:devices:sign-in`, and `cancel` stops it. A host adds whichever
+   * account the captain approves; a further account's key
+   * (`@shared/forgeAccounts`) signs that one in again.
    */
-  async startForge(deviceId: string, host: string): Promise<{ signInId: string }> {
+  async startForge(deviceId: string, target: string): Promise<{ signInId: string }> {
+    const host = hostOfSignInKey(target);
     const device = this.computer(deviceId);
     const words = signInPlace({ ...device, onThisMac: device.onThisMac === true });
     const offered = this.said
@@ -471,6 +512,7 @@ export class DeviceSignIns {
       providerId: host,
       target: "forge",
       phase: "running",
+      ...(target !== host ? { signInKey: target } : {}),
       ...(offered ? { name: offered.name } : {}),
     });
     try {
@@ -482,7 +524,7 @@ export class DeviceSignIns {
         throw new Error(
           `${words.who} does not offer a sign-in there. It may need ${HERE.this}'s version of Infinitary.`,
         );
-      await this.options.work.ask(deviceId, "inf:sign-ins:forge", [{ signInId, host }]);
+      await this.options.work.ask(deviceId, "inf:sign-ins:forge", [{ signInId, host: target }]);
     } catch (error) {
       this.end(signInId, {
         kind: "ended",
@@ -691,9 +733,15 @@ export class DeviceSignIns {
     const who = this.who(deviceId);
     if (!this.options.work.inReach(deviceId))
       throw new Error(`${who} is out of reach, so nothing was sent.`);
-    if (!this.takesKeepGoing(deviceId))
+    const account = this.said
+      .get(deviceId)
+      ?.signIns?.accounts.find((entry) => entry.id === accountId);
+    if (
+      !this.takesKeepGoing(deviceId) ||
+      (account && learnsCredits(account.providerId) && !this.takesLearnedCredits(deviceId))
+    )
       throw new Error(`Update Infinitary on ${who} to keep going on credits there.`);
-    if (!this.said.get(deviceId)?.signIns?.accounts.some((account) => account.id === accountId))
+    if (!account)
       throw new Error(`${who} has no account with that id. Look in Settings → Intelligence.`);
     try {
       await this.options.work.ask(deviceId, "inf:sign-ins:keep-going", [{ accountId, on }]);
@@ -1132,6 +1180,11 @@ export class DeviceSignIns {
     return this.takes(deviceId, COMPUTER_KEEP_GOING);
   }
 
+  /** Whether that computer takes the switch for its OpenCode Go accounts (`opencode-go-credits.md`). */
+  takesLearnedCredits(deviceId: string): boolean {
+    return this.takes(deviceId, OPENCODE_GO_CREDITS);
+  }
+
   /**
    * Renames, pauses or resumes, or prefers one of that computer's own
    * accounts (docs/helper.md, "Its own sign-ins"), saved only there. Its
@@ -1178,8 +1231,10 @@ export class DeviceSignIns {
    * Has every computer in reach read its accounts' allowance now, as
    * Settings' Refresh and the first mate's refresh read this Mac's
    * (docs/quota.md). A computer without `computer-account-settings` is
-   * only asked for its sign-ins again. Resolves once each answered or
-   * could not; a refusal leaves that computer's last reading as it was.
+   * only asked for its sign-ins again. The person's own Refresh also ends
+   * the refusals held there that only their press ends; opening the page
+   * never does. Resolves once each answered or could not; a refusal leaves
+   * that computer's last reading as it was.
    */
   async readAllowance(trigger: "refresh" | "opened" = "refresh"): Promise<void> {
     await Promise.all(
@@ -1191,11 +1246,21 @@ export class DeviceSignIns {
               listsChange(this.options.work.version(device.id)?.changes, ANTIGRAVITY_ON_COMPUTERS)),
         )
         .map(async (device) => {
+          let silent = false;
           if (this.takesAccountSettings(device.id))
             await this.options.work
-              .ask(device.id, "inf:sign-ins:read-allowance", [])
-              .catch(() => undefined);
-          await this.refresh(device.id);
+              .ask(
+                device.id,
+                "inf:sign-ins:read-allowance",
+                trigger === "refresh" && this.takesLearnedCredits(device.id)
+                  ? [{ recheck: true }]
+                  : [],
+              )
+              .catch((error: unknown) => {
+                silent = error instanceof OrderUnansweredError;
+              });
+          // One that left this unanswered would keep Refresh waiting for its sign-ins too.
+          if (!silent) await this.refresh(device.id);
         }),
     );
   }
@@ -1229,16 +1294,26 @@ export class DeviceSignIns {
     await this.refresh(deviceId);
   }
 
-  /** Signs that computer out where a project lives; its sign-in there is deleted. */
-  async signOutForge(deviceId: string, host: string): Promise<{ ok: true }> {
+  /**
+   * Signs that computer out of one account where a project lives, named by
+   * its sign-in's key (`@shared/forgeAccounts`): the host's own name for its
+   * first account there. Its sign-in there is deleted.
+   */
+  async signOutForge(deviceId: string, key: string): Promise<{ ok: true }> {
     this.computer(deviceId);
-    const forges = this.said.get(deviceId)?.signIns?.forges;
-    if (forges && !forges.signIns.some((signIn) => signIn.host === host))
-      throw new Error(
-        `${this.who(deviceId)} has no sign-in to ${host}. Signed in: ${forges.signIns.map((signIn) => signIn.host).join(", ") || "none"}.`,
+    const held = this.said.get(deviceId)?.signIns?.forges?.signIns;
+    if (held && !held.some((signIn) => (signIn.key ?? signIn.host) === key)) {
+      // A further account's key means nothing to a person: its host does, and each other's login.
+      const host = hostOfSignInKey(key);
+      const named = held.map(({ host: on, login }) =>
+        login && held.filter((other) => other.host === on).length > 1 ? `${on} (${login})` : on,
       );
+      throw new Error(
+        `${this.who(deviceId)} has no sign-in to ${key === host ? host : `that account on ${host}`}. Signed in: ${named.join(", ") || "none"}.`,
+      );
+    }
     try {
-      await this.options.work.ask(deviceId, "inf:sign-ins:forge-out", [{ host }]);
+      await this.options.work.ask(deviceId, "inf:sign-ins:forge-out", [{ host: key }]);
     } catch (error) {
       throw reachable(error, this.who(deviceId));
     }
@@ -1263,6 +1338,7 @@ export class DeviceSignIns {
       throw new Error("That sign-in is no longer waiting for an answer.");
     const { prompt: _prompt, ...answered } = running;
     this.running.set(signInId, answered);
+    this.flows.asks(signInId, undefined);
     this.push();
     try {
       await this.options.work.ask(running.deviceId, "inf:sign-ins:answer", [
@@ -1273,6 +1349,7 @@ export class DeviceSignIns {
       // a newer step or an end that arrived while the order was on its way.
       if (this.running.get(signInId) === answered) {
         this.running.set(signInId, running);
+        this.flows.asks(signInId, running.prompt);
         this.push();
       }
       throw reachable(error, this.who(running.deviceId));
@@ -1445,7 +1522,11 @@ export class DeviceSignIns {
         },
         (error: unknown) => {
           // Out of reach is a state, not an answer; anything else is a refusal.
-          if (!(error instanceof DeviceOutOfReachError)) {
+          // A computer that gave no answer in time refused nothing: what it said last stands.
+          if (
+            !(error instanceof DeviceOutOfReachError) &&
+            !(error instanceof OrderUnansweredError && this.said.get(deviceId)?.signIns)
+          ) {
             this.said.set(deviceId, { signIns: null, unanswered: true });
             this.options.unanswered?.(deviceId);
           }
@@ -1467,6 +1548,7 @@ export class DeviceSignIns {
     const use = this.uses.has(flow.signInId);
     for (const [id, previous] of this.running) {
       if (previous.deviceId !== flow.deviceId || previous.target !== flow.target) continue;
+      if (previous.named || flow.named) continue;
       if (
         use
           ? previous.accountId === flow.accountId && previous.phase === "ended"
@@ -1482,16 +1564,18 @@ export class DeviceSignIns {
     const running = this.running.get(signInId);
     if (!running || running.phase === "ended") return;
     const { prompt: _prompt, ...identity } = running;
-    if (step.outcome === "signed-in" || step.outcome === "cancelled") this.running.delete(signInId);
+    // `flows` keeps how a named one ended.
+    if (running.named || step.outcome === "signed-in" || step.outcome === "cancelled")
+      this.running.delete(signInId);
     else this.running.set(signInId, { ...identity, phase: "ended", ended: step });
     this.tell(signInId, running, step, this.askUseOn.delete(signInId));
-    const use = this.uses.get(signInId);
+    const used = this.uses.get(signInId);
     const turned = this.switching.get(signInId);
     this.uses.delete(signInId);
     this.switching.delete(signInId);
-    use?.(step);
+    used?.(step);
     turned?.(step);
-    if (running.accountId && !use && !turned) {
+    if (running.accountId && !used && !turned) {
       if (step.outcome !== "signed-in")
         this.options.accountSignInEnded?.(running.deviceId, running.accountId);
       else {
@@ -1500,7 +1584,7 @@ export class DeviceSignIns {
       }
     }
     // A saved reset used, or the switch turned on, there signed nothing new in; each says what it came to.
-    if (step.outcome === "signed-in" && !use && !turned)
+    if (step.outcome === "signed-in" && !used && !turned)
       this.options.broadcastEvent({
         type: "device_signed_in",
         deviceId: running.deviceId,
@@ -1517,6 +1601,10 @@ export class DeviceSignIns {
   }
 
   private tell(signInId: string, running: Running, step: SignInStep, askUseOn = false): void {
+    if (running.named) {
+      this.flows.step(signInId, step);
+      return;
+    }
     const event: DeviceSignInEvent = {
       signInId,
       deviceId: running.deviceId,

@@ -1,0 +1,105 @@
+import { namedScript } from "./namedScripts";
+import { pickerGuard } from "./pageGuard";
+import { holdReady } from "./pageHold";
+import type { ProtocolPage, ProtocolState } from "./pageProtocol";
+
+/**
+ * What every document of the page gets before its own script runs: the
+ * guard against the Mac's pickers and passkey prompts, held for the
+ * clipboard while the captain holds the browser, the in-page lists, a
+ * request for a file brought to the host, the belief that it is in front,
+ * and its own frames from other sites attached the same way.
+ */
+export async function prepareDocument(
+  page: ProtocolPage,
+  state: ProtocolState,
+  sessionId?: string,
+): Promise<void> {
+  await guardDocument(page, state, sessionId);
+  await furnishDocument(page, sessionId);
+}
+
+/**
+ * The guard, and the hold on frames from other sites until theirs is in. The
+ * commands leave together, before this function first waits: a window the
+ * built-in engine is making takes them before its own load begins, and that
+ * load waits for their answers (`./firstDocument.ts`), while a command sent
+ * once it has begun is answered only after its document is in.
+ */
+export async function guardDocument(
+  page: ProtocolPage,
+  state: ProtocolState,
+  sessionId?: string,
+): Promise<void> {
+  const { sendTo } = page;
+  await Promise.all([
+    sendTo("Page.enable", {}, sessionId),
+    sendTo("Runtime.enable", {}, sessionId),
+    sendTo("Runtime.addBinding", { name: state.pickerBinding }, sessionId),
+    // What the guard's wait for a window needs. Nothing here reads a script
+    // the page dropped, so the engine keeps none for it.
+    ...(page.windowsReady
+      ? [sendTo("Debugger.enable", { maxScriptsCacheSize: 0 }, sessionId)]
+      : []),
+    sendTo(
+      "Page.addScriptToEvaluateOnNewDocument",
+      {
+        source: page.sealed
+          ? namedScript(
+              "sealedGuard",
+              state.pickerBinding,
+              page.grants.answerName,
+              state.holding.key,
+            )
+          : pickerGuard(
+              state.pickerBinding,
+              page.grants.answerName,
+              state.holding.key,
+              page.windowsReady !== undefined,
+            ),
+        runImmediately: true,
+      },
+      sessionId,
+    ),
+    sendTo(
+      "Target.setAutoAttach",
+      {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        ...(page.framesOnly ? { filter: [{ type: "iframe" }] } : {}),
+      },
+      sessionId,
+    ),
+    ...(page.sealed
+      ? [
+          sendTo(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: namedScript("sockets", page.sealed.keepsFrom), runImmediately: true },
+            sessionId,
+          ),
+        ]
+      : []),
+    holdReady(page, state, sessionId),
+  ]);
+}
+
+/** The rest of what a document gets (`prepareDocument`), once its guard is in. */
+export async function furnishDocument(page: ProtocolPage, sessionId?: string): Promise<void> {
+  const { sendTo } = page;
+  await sendTo("DOM.enable", {}, sessionId);
+  // Chromium holds each pointer move for the page's next frame, and draws a
+  // window that is never shown about once a second on Linux X11 and Windows.
+  // With its overlay domain on it hands over each move as it comes; the
+  // domain needs `DOM.enable` first and draws nothing by itself.
+  await sendTo("Overlay.enable", {}, sessionId);
+  await sendTo("Page.setInterceptFileChooserDialog", { enabled: true }, sessionId);
+  await sendTo(
+    "Page.addScriptToEvaluateOnNewDocument",
+    { source: namedScript("lists"), runImmediately: true },
+    sessionId,
+  );
+  // A page nobody looks at is never in front, so it would think it is in
+  // the background: no clipboard, and a site that waits to be looked at.
+  await sendTo("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId);
+}

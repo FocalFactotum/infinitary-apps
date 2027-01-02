@@ -12,6 +12,7 @@ import {
 import { crewSpeedSchema, speedSelectionSchema } from "./crewSpeed";
 import { cutOffSchema, fmEventSchema, turnFailedSchema, usageSchema } from "./events";
 import { filesAnswerSchema, filesReadInputSchema } from "./files";
+import { unremovedMountsSchema } from "./folderMounts";
 import { HOOKS_MAX, hookRunSchema } from "./hooks";
 import { imageGenerationChoiceSchema } from "./imageGeneration";
 import { keptFilesKeepSchema } from "./keptFiles";
@@ -26,6 +27,7 @@ import {
 import { privateSiteSchema } from "./privateSites";
 import { persistentAskSchema, persistentSelectionSchema, reasoningSchema } from "./reasoning";
 import { runbookSkillFilesSchema, servedRunbookSchema } from "./runbooks";
+import { containerRuntimeSchema } from "./runsIn";
 import { outsideDueSchema } from "./savedOutsideData";
 import { sourceIdentitySchema } from "./selfSource";
 import { inputReadEventSchema, SESSION_IMAGES_MAX } from "./sessionOrders";
@@ -38,6 +40,7 @@ import {
   taskBrowserHandleSchema,
 } from "./taskBrowser";
 import { toolObservationSchema } from "./toolCompletion";
+import { runbookSkillsUnstagedSchema } from "./unstagedRunbookSkills";
 import {
   searchServiceSchema,
   serviceSearchOutcomeSchema,
@@ -66,7 +69,12 @@ export {
   type SinceRead,
   sinceReadSchema,
 } from "./workCopies";
-export { CHECKED_FILES_MAX_PER_ORDER } from "./workCopyOrders";
+export {
+  CHECKED_FILES_MAX_PER_ORDER,
+  followProjectOrder,
+  followsProjectAddress,
+  movedAddressOrder,
+} from "./workCopyOrders";
 export { placedSecretsSchema } from "./workSecrets";
 export { HANDOVER_FILE_NAME, type HandoverFile, handoverFileSchema } from "./workTools";
 
@@ -143,8 +151,8 @@ export function worktreesDirOf(dataDir: string): string {
 /**
  * Where a computer keeps one task's conversation, under the folder its
  * roster names (`tasksDir`), and its working copy, under the folder the
- * roster names for those (`worktreesDir`). The home writes the crewmate's
- * instructions with these paths, so the crewmate reads the folders it
+ * roster names for those (`worktreesDir`). The home names these paths in
+ * the crewmate's messages, so the crewmate reads the folders it
  * actually has. Both sides are Macs, so the separator is a slash.
  */
 export function placedTaskFolders(tasksDir: string, task: string, worktreesDir?: string) {
@@ -236,14 +244,17 @@ export const placedStateSchema = z.object({
   personal: personalVersionSchema.optional(),
   /** What the conversation opened without of the working copy's own files (`project-files-skipped.md`). */
   skippedProjectFiles: z.array(skippedProjectFileSchema).optional(),
+  /** Why it opened without its runbook skills (`runbook-skills-unstaged.md`). */
+  runbookSkillsUnstaged: runbookSkillsUnstagedSchema.optional(),
 });
 export type PlacedState = z.infer<typeof placedStateSchema>;
 
 /**
  * What the home opens a conversation with. The binding crosses as a
  * description, and the computer resolves it with its own sign-ins; the
- * instructions are the home's, written with the computer's folders; `tools`
- * names the crewmate tools to bind, each to callbacks that ask the home.
+ * instructions are the home's and name none of the task's folders, which the
+ * crewmate's messages do; `tools` names the crewmate tools to bind, each to
+ * callbacks that ask the home.
  */
 export const placedSpecSchema = z.object({
   /** Home build identity only; each computer resolves its own source path. */
@@ -272,6 +283,13 @@ export const placedSpecSchema = z.object({
     quick: z.boolean().optional(),
   }),
   instructions: z.string(),
+  /**
+   * The app's consent rules for each helper a Claude crewmate starts there
+   * (`SessionSpec.helpers`), whose standing directions that computer asks
+   * with `inf:work:helper-directions`. The home sends it only to a computer
+   * that lists `helper-rules`.
+   */
+  helperRules: z.string().optional(),
   /** Only the opt-in travels; each computer reads its own user files. */
   personalResources: z.boolean().optional(),
   /**
@@ -299,6 +317,8 @@ export const placedSpecSchema = z.object({
    * computer drops it.
    */
   taskKey: z.string().min(1).max(64).optional(),
+  /** The task's short name (`own-chrome.md`), which its tab group in the person's own Chrome carries with its key. */
+  taskName: z.string().min(1).max(200).optional(),
   /**
    * The session's own provider search is taken away: Claude's WebSearch, or
    * the Codex `web_search` this computer's Pi factory adds, since the home's
@@ -312,8 +332,10 @@ export const placedSpecSchema = z.object({
   /**
    * The bridged app tools among `tools` reach the crewmate as task commands
    * in its shell there, and the model is served only the rest
-   * (docs/axi-commands.md, "The switch"). The home sends it only to a
-   * computer that lists `app-tool-commands` and supports a task channel.
+   * (docs/axi-commands.md). The home sends it only to a computer that lists
+   * `app-tool-commands` and supports a task channel, and every open names
+   * this or `appCommandTool`: a computer refuses one that names neither, as
+   * a home on an older version may send.
    */
   appCommands: z.boolean().optional(),
   /**
@@ -325,12 +347,28 @@ export const placedSpecSchema = z.object({
    */
   appCommandTool: z.boolean().optional(),
   /**
+   * The instructions are a builder's short text, so this computer's `guide`
+   * command answers with the rules that text leaves to the guides
+   * (docs/orchestrator-contract.md, "What a builder is served"). The home
+   * sends it, and `withoutSource`, only to a computer that lists `builder-text`.
+   */
+  builderText: z.literal(true).optional(),
+  /** The computer adds no Infinitary source facts to the instructions: the project is not the app. */
+  withoutSource: z.literal(true).optional(),
+  /**
    * An unsafe data reader's fence (`SessionSpec.fenced`, docs/agents-reach.md):
    * only the coding set's reads, each confined to the working copy, and no
    * shell, file change, web or subagent. The home sends it only to a computer
    * that lists `fenced-reader.md`, and keeps a reader at the home otherwise.
    */
   fenced: z.literal(true).optional(),
+  /**
+   * The container runtime the task's commands run in there
+   * (`SessionSpec.runsIn`). The home sends it only to a computer that lists
+   * `project-runs-in`, and that computer refuses the open where it cannot
+   * hold one: neither side falls back to a working copy.
+   */
+  runsIn: containerRuntimeSchema.optional(),
   /** The conversation to reopen, as the computer named it in an earlier state. */
   resume: z.string().min(1).max(4096).optional(),
   /** The provider's retries before a turn fails. */
@@ -596,6 +634,15 @@ export const workRequests = {
     }),
   },
   /**
+   * The standing directions that reach the crewmate, as they stand, asked as
+   * it starts a helper (`helper-rules.md`); null when none do.
+   */
+  "inf:work:helper-directions": {
+    effect: "read",
+    request: asked({}),
+    response: z.object({ directions: z.string().nullable() }),
+  },
+  /**
    * One search with a service the person added with their own key, sent by
    * the home, which alone keeps the key, while that service is added and on
    * (`web-search-services.md`). The answer holds the pages, or whether the
@@ -702,6 +749,8 @@ export const workRequests = {
         action: z.string(),
         input: z.unknown(),
         reason: z.string().optional(),
+        /** The task's own waiting ask this call takes the place of (`integration-call-replaces.md`). */
+        replaces: z.string().optional(),
       }),
     }),
     response: integrationAnswerSchema,
@@ -854,6 +903,8 @@ export const workRequests = {
         unseen: z.literal(true).optional(),
         /** With `interrupted`: that computer's pause for an update stopped it. */
         paused: z.literal(true).optional(),
+        /** With `interrupted`: its task's move to another account or model ended it (`moved-client-jobs.md`). */
+        moved: z.literal(true).optional(),
         /** When this run of it started, on that computer's clock: a resumed subagent runs again under its id. */
         startedAt: z.number().int().nonnegative().optional(),
       }),
@@ -1181,13 +1232,15 @@ export const workOrders = {
     /**
      * `state` always, but for a `reattach` open that found none to keep: `needsOpen` (`reattach-only-open.md`);
      * and for a `notOpened` open that failed leaving no new conversation there: `notOpened`, why (`open-not-opened.md`),
-     * with `leftOut` when Use on left the task's project no account there (`account-use-on.md`).
+     * with `leftOut` when Use on left the task's project no account there (`account-use-on.md`), or with
+     * `folderMissing`, the task's own folder there when it is not at its place (`missing-folder.md`).
      */
     response: z.object({
       state: placedStateSchema.optional(),
       needsOpen: z.literal(true).optional(),
       notOpened: z.string().optional(),
       leftOut: z.literal(true).optional(),
+      folderMissing: z.string().optional(),
     }),
   },
   /**
@@ -1265,11 +1318,16 @@ export const workOrders = {
    * Lets go of the live client at an idle boundary; the next prompt
    * reattaches. `idle` lets go only while nothing of the conversation runs,
    * its client's own background work included, and `letGo` answers whether
-   * no client runs for it now (`idle-let-go.md`).
+   * no client runs for it now (`idle-let-go.md`). `moved`: the task moves
+   * to another account or model, so what its client ran says the move ended
+   * it, and its waiting heavy runs keep their places (`moved-client-jobs.md`).
    */
   "inf:session:detach": {
     effect: "change",
-    request: ordered({ idle: z.literal(true).optional() }),
+    request: ordered({
+      idle: z.literal(true).optional(),
+      moved: z.literal(true).optional(),
+    }),
     response: z.object({ ok: z.literal(true), letGo: z.boolean().optional() }),
   },
   /** Ends the conversation for good; its stops run there first (`closeOrder`, docs/leftover-programs.md). */
@@ -1282,6 +1340,8 @@ export const workOrders = {
    * Removes leftovers only, after the home checks age and live dependencies.
    * With `keep` (`kept-files-there.md`) it moves them into that computer's
    * kept-files folder instead, and `keptFiles` and `keptBytes` say what moved.
+   * `mounts` (`mounted-folders-stay.md`) says why some of them stay: that
+   * answer is not final, so the home asks again.
    */
   "inf:session:clean-files": {
     effect: "change",
@@ -1291,6 +1351,7 @@ export const workOrders = {
       bytes: z.number().nonnegative(),
       keptFiles: z.array(z.string()).optional(),
       keptBytes: z.number().nonnegative().optional(),
+      mounts: unremovedMountsSchema.optional(),
     }),
   },
   /**

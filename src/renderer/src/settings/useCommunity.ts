@@ -1,100 +1,106 @@
 import type { ThisMac } from "@shared/devices";
-import type { MineItem } from "@shared/listingShare";
-import type { ListingsView } from "@shared/listings";
+import type { CopiesView } from "@shared/sharedCopies";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { followPolicyChanges } from "../app/followPolicy";
 import { useShellStore } from "../app/store";
 import { isView } from "../devices/viewWords";
+import { addedPresses } from "./addedPresses";
 import { useAddedPanels } from "./useAddedPanels";
+import { useFound } from "./useFound";
 import { useSettingSave } from "./useSettingSave";
 
-/** The last answers this window read, drawn while the page opened again asks for newer ones. */
-let lastView: ListingsView | null = null;
-let lastMine: MineItem[] | null = null;
+/** Mine as this window last read it, drawn while the page opened again asks for a newer one. */
+let lastMine: CopiesView | null = null;
+
+/** A first mate's computer from before linked copies answers the items alone. */
+const linksCopies = (thisMac: ThisMac | null) => !isView(thisMac) || thisMac.linksCopies === true;
 
 const lacksTabs = (thisMac: ThisMac | null) =>
   isView(thisMac) && thisMac.communityTabsNeedUpdateThere === true;
 
 /**
  * What Settings, Community's tabs share: the public list, and the person's
- * own items as they stand in it. Find and Mine read one answer, so an item
- * never stands differently in the two.
+ * own items as they stand in it.
  */
 export function useCommunity() {
   const thisMac = useShellStore((s) => s.thisMac);
   const computer = isView(thisMac) ? thisMac.name : null;
   const listsOlder = isView(thisMac) && thisMac.communityNeedsUpdateThere === true;
   const tabsOlder = lacksTabs(thisMac);
-  const [view, setView] = useState(lastView);
+  const find = useFound(listsOlder);
+  const { look, refresh } = find;
   const [mine, setMine] = useState(lastMine);
-  const [asking, setAsking] = useState(!listsOlder);
-  const [failed, setFailed] = useState(false);
   const [mineFailed, setMineFailed] = useState(false);
-  const newest = useRef(0);
   const newestMine = useRef(0);
 
-  const askMine = useCallback(async (): Promise<MineItem[] | "older" | "failed"> => {
-    // A reading that began before the window heard which home it shows ends after it.
-    if (tabsOlder || lacksTabs(useShellStore.getState().thisMac)) return "older";
-    return window.infinitary.listings.mine().catch(() => "failed" as const);
-  }, [tabsOlder]);
-  const hearMine = useCallback((answer: MineItem[] | "older" | "failed") => {
+  const askMine = useCallback(
+    async (fresh: boolean): Promise<CopiesView | "older" | "failed"> => {
+      // A reading that began before the window heard which home it shows ends after it.
+      if (tabsOlder || lacksTabs(useShellStore.getState().thisMac)) return "older";
+      const { listings } = window.infinitary;
+      const asked = linksCopies(useShellStore.getState().thisMac)
+        ? listings.copies(fresh)
+        : listings.mine().then((items) => ({ items, unmatched: [] }));
+      return asked.catch(() => "failed" as const);
+    },
+    [tabsOlder],
+  );
+  const hearMine = useCallback((answer: CopiesView | "older" | "failed") => {
     setMineFailed(answer === "failed");
     if (typeof answer === "string") return;
     lastMine = answer;
     setMine(answer);
   }, []);
 
-  const read = useCallback(
-    async (fresh: boolean) => {
-      const asked = ++newest.current;
-      setAsking(true);
-      try {
-        const next = await window.infinitary.listings.get(fresh);
-        const askedMine = ++newestMine.current;
-        // Drawn together: the list alone would offer Add on the person's own item for a moment.
-        const made = await askMine();
-        if (asked !== newest.current) return;
-        lastView = next;
-        setView(next);
-        if (askedMine === newestMine.current) hearMine(made);
-        setFailed(false);
-      } catch {
-        if (asked === newest.current) setFailed(true);
-      } finally {
-        if (asked === newest.current) setAsking(false);
+  const readMine = useCallback(
+    async (fresh = false) => {
+      const asked = ++newestMine.current;
+      const was = lastMine;
+      const made = await askMine(fresh);
+      if (asked !== newestMine.current) {
+        // The home kept what this read of GitHub said, which the newer answer may have missed.
+        if (fresh) void again.current();
+        return;
       }
+      hearMine(made);
+      if (typeof made === "string") return;
+      // A share task that closed may have changed the list, which was last read before that.
+      const closed = was?.items.some(
+        (one) =>
+          one.open && !made.items.find(({ kind, id }) => kind === one.kind && id === one.id)?.open,
+      );
+      if (closed) void read.current();
     },
     [askMine, hearMine],
   );
-
-  const readMine = useCallback(async () => {
-    const asked = ++newestMine.current;
-    const was = lastMine;
-    const made = await askMine();
-    if (asked !== newestMine.current) return;
-    hearMine(made);
-    if (typeof made === "string" || listsOlder) return;
-    // A share task that closed may have changed the list, which was last read before that.
-    const closed = was?.some(
-      (one) => one.open && !made.find(({ kind, id }) => kind === one.kind && id === one.id)?.open,
-    );
-    if (closed) void read(true);
-  }, [askMine, hearMine, listsOlder, read]);
+  const again = useRef(async () => {});
+  again.current = readMine;
+  /** Draws Mine as it is, then asks GitHub how each shared copy stands now. */
+  const openMine = useCallback(async () => {
+    await readMine();
+    if (linksCopies(useShellStore.getState().thisMac)) await readMine(true);
+  }, [readMine]);
+  /** Reads the public list again; Mine follows, since it says how its items stand in that list. */
+  const read = useRef(async () => {});
+  read.current = async () => {
+    await refresh();
+    await readMine();
+  };
 
   useEffect(() => {
-    if (listsOlder) return;
     // The kept answer draws Mine at once; the newer list may take as long as the network does.
     void readMine();
-    void read(true);
+    if (!listsOlder) void read.current();
     // What is blocked follows the policy, and a link that came back asks again.
-    const stop = followPolicyChanges(() => void read(false));
+    const stops = [
+      followPolicyChanges(() => void look()),
+      window.infinitary.settings.onAddedChange(() => void look()),
+    ];
     return () => {
-      newest.current += 1;
       newestMine.current += 1;
-      stop();
+      for (const stop of stops) stop();
     };
-  }, [listsOlder, read, readMine]);
+  }, [listsOlder, look, readMine]);
 
   // A share task that starts or closes changes how its item stands, as does a panel the person makes.
   const liveTasks = useShellStore((s) => Object.keys(s.crewActivity).sort().join(" "));
@@ -102,12 +108,9 @@ export function useCommunity() {
   useEffect(() => {
     if (heardTasks.current === liveTasks) return;
     heardTasks.current = liveTasks;
-    if (!listsOlder) void readMine();
-  }, [liveTasks, listsOlder, readMine]);
-  useEffect(() => {
-    if (listsOlder) return;
-    return window.infinitary.plugins.personal.onSnapshot(() => void readMine());
-  }, [listsOlder, readMine]);
+    void readMine();
+  }, [liveTasks, readMine]);
+  useEffect(() => window.infinitary.plugins.personal.onSnapshot(() => void readMine()), [readMine]);
 
   const panels = useAddedPanels(!tabsOlder);
   const runbooks = useSettingSave(() => window.infinitary.settings.getRunbooks());
@@ -122,25 +125,30 @@ export function useCommunity() {
     };
   }, [tabsOlder, refreshRunbooks]);
 
+  const refreshPanels = panels.refresh;
+  /** Reads again what an add or an update from here may have changed. */
+  const changed = useCallback(
+    () => Promise.all([look(), refreshPanels(), refreshRunbooks()]),
+    [look, refreshPanels, refreshRunbooks],
+  );
+
   return {
-    view,
-    mine,
-    asking,
-    failed,
+    find,
+    changed,
+    mine: mine?.items ?? null,
+    /** The person's listings no item of theirs is linked to. */
+    unmatched: mine?.unmatched ?? [],
     mineFailed,
-    /** The first mate's computer's name, when its Infinitary is too old for the lists, or for Added and Mine. */
+    /** The first mate's computer's name, when its Infinitary is too old for Find, or for Added and Mine. */
     listsOlder: listsOlder ? computer : null,
     tabsOlder: tabsOlder ? computer : null,
-    read,
+    read: () => read.current(),
     readMine,
+    openMine,
     panels,
     runbooks: {
       ...runbooks,
-      change: (change: () => Promise<unknown>) =>
-        runbooks.save(async () => {
-          await change();
-          return window.infinitary.settings.getRunbooks();
-        }),
+      presses: addedPresses(runbooks, (id) => window.infinitary.settings.removeRunbook(id)),
     },
   };
 }

@@ -7,6 +7,7 @@ import type { TaskBoard, TaskBoardRead } from "@shared/tasks";
 import { afterEach, describe, expect, it } from "vitest";
 import { home } from "../../../tests/helpers/connectionHome";
 import { pickFrom, seededRandom } from "../../../tests/helpers/seededRandom";
+import { onSentFrame } from "../../../tests/helpers/sentFrames";
 import { taskProtocolFixture } from "../../../tests/helpers/taskProtocol";
 import { dialHome } from "../devices/dial";
 import { HomeLink } from "../devices/homeLink";
@@ -76,11 +77,7 @@ function viewLink(grant: DeviceGrant, heldLimits?: { count: number; bytes: numbe
         heard.push({ text, bytes });
         bytes = 0;
       });
-      const send = socket.send.bind(socket);
-      socket.send = ((data: string, ...rest: never[]) => {
-        sent.push(JSON.parse(String(data)));
-        return send(data, ...rest);
-      }) as typeof socket.send;
+      onSentFrame(socket, (frame) => sent.push(frame));
       return socket;
     },
     onPush: () => {},
@@ -182,6 +179,25 @@ describe("a read the view already holds", () => {
     expect((again as TaskBoard).tasks).toEqual(JSON.parse(JSON.stringify(f.fresh().tasks)));
     f.protocol.dispose();
     f.db.close();
+  });
+
+  // docs/private-details.md, "Showing a secret": the window holds a shown value only until Esc.
+  it("keeps no hidden secret's value once the window has it", () => {
+    const answers = new HeldAnswers();
+    // A demo key file, long enough that any other read's answer would be kept.
+    const shown = {
+      ref: "q8Yt",
+      value: `-----BEGIN PRIVATE KEY-----\n${"ZGVtbyBrZXkgb25seQ".repeat(20)}\n-----END PRIVATE KEY-----`,
+      places: [],
+    };
+    const ask = ["harbour", { ref: "q8Yt" }];
+    answers.read("inf:tasks:crewmate:result", ask).answered({ value: { text: shown.value } });
+    expect(answers.texts()).toHaveLength(1);
+
+    expect(answers.read("inf:tasks:secret", ask).answered({ value: shown })).toEqual(shown);
+
+    expect(answers.texts()).toHaveLength(1);
+    expect(answers.read("inf:tasks:secret", ask).digest).toBeUndefined();
   });
 
   it("names no digest to a home that does not list the change, which answers every read whole", async () => {

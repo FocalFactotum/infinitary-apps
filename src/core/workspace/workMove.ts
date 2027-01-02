@@ -11,12 +11,19 @@ import {
   rm,
   stat,
   symlink,
+  writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { z } from "zod";
+import { clearOlderPieces, completeGitFolders } from "../files/heldTogether";
+import { folderLinkType, hostPlatformProfile } from "../platform";
+import { isStaging } from "../session/stagingFolders";
 import { sha256Of } from "./bundles";
+import { innerCheckouts } from "./cloneCommands";
+import { cloneAround } from "./cloneSettings";
 import { git } from "./git";
 import { OPERATION_UNDER_WAY } from "./operationUnderWay";
+import { withScratchIndex } from "./scratchIndex";
 
 /**
  * A started task's work, packed to move to another computer (docs/helper.md,
@@ -33,7 +40,10 @@ import { OPERATION_UNDER_WAY } from "./operationUnderWay";
  * trees the packing side read - the index and the whole working tree - so
  * what arrives is what left, whatever either side's git version prints.
  * Links are kept as links and never followed; anything else that is not a
- * plain file is refused.
+ * plain file is refused. A Windows user who may not make a link gets what
+ * `makeLink` says. The sessions' staged skills are links into the folders of
+ * the computer they were staged on, and the next session stages its own, so
+ * neither side carries them: a pack from an older version still holds them.
  */
 
 export const MOVED_FOLDERS = [
@@ -179,7 +189,8 @@ export async function packWork(
     for (const area of MOVED_FOLDERS) {
       const dir = folders[area];
       if (!dir || !existsSync(dir)) continue;
-      for (const path of await walk(dir)) entries.push(await entryOf(area, dir, path));
+      for (const path of await carriedFiles(area, dir))
+        entries.push(await entryOf(area, dir, path));
     }
     const manifest: MoveManifest = {
       v: 1,
@@ -241,7 +252,7 @@ export async function packHomeCopy(
   for (const area of MOVED_FOLDERS) {
     const dir = folders[area];
     if (!dir || !existsSync(dir)) continue;
-    for (const path of await walk(dir)) entries.push(await entryOf(area, dir, path));
+    for (const path of await carriedFiles(area, dir)) entries.push(await entryOf(area, dir, path));
   }
   const empty = { size: 0, sha256: EMPTY_SHA256 };
   const manifest: MoveManifest = {
@@ -301,10 +312,12 @@ export function readManifest(pack: string): { manifest: MoveManifest; offset: nu
  * checkout of the manifest's commit, and into the task's folders: the
  * staged patch into the index and the files, the unstaged one into the
  * files, each untracked file and folder file where it was. A folder file
- * or kept ignored file already here is replaced by the moved one; nothing
- * else here is touched.
+ * or kept ignored file already here is replaced by the moved one, with what
+ * only reads right beside it (`clearOlderPieces`); nothing else here is
+ * touched.
  * Then the index and working tree must read as the trees the packing side
- * read, or it throws.
+ * read, or it throws; an uncommitted link this user may not make is staged
+ * (`makeLink`), and the index is read without it.
  */
 export async function unpackWork(
   cwd: string,
@@ -324,7 +337,7 @@ export async function unpackWork(
       throw new Error(`The moved work's folder ${root} is a link here; nothing was unpacked.`);
   if ((await git(cwd, ["rev-parse", "HEAD"])) !== manifest.head)
     throw new Error("The new working copy is not at the moved work's commit.");
-  const already = await treesOf(cwd);
+  const already = await treesOf(cwd, uncommittedLinks(manifest));
   if (already.indexTree === manifest.indexTree && already.workTree === manifest.workTree) {
     // Unpacked already, say before an answer was lost: only the folders again.
     await unpackFiles(
@@ -368,7 +381,7 @@ export async function unpackWork(
     await fd.close();
   }
   await unpackFiles(cwd, pack, folders, manifest, position, true);
-  const now = await treesOf(cwd);
+  const now = await treesOf(cwd, uncommittedLinks(manifest));
   if (now.indexTree !== manifest.indexTree || now.workTree !== manifest.workTree)
     throw new Error("The moved work does not match what left the other computer.");
   await checkOutSubmodules(cwd, manifest);
@@ -384,25 +397,48 @@ async function unpackFiles(
   start: number,
   withWork: boolean,
 ): Promise<void> {
+  const rootOf = (area: MoveEntry["area"]) => (area === "work" ? cwd : folders[area]);
+  const areas = ["work", ...MOVED_FOLDERS] as const;
+  const arrivingIn = (area: MoveEntry["area"]) =>
+    manifest.entries
+      .filter(
+        (entry) =>
+          entry.area === area &&
+          (area !== "work" || entry.ignored) &&
+          !isStagedSkill(area, entry.path),
+      )
+      .map((entry) => entry.path);
+  const strayLogs = new Set<string>();
+  for (const area of areas) {
+    const root = rootOf(area);
+    const arriving = arrivingIn(area);
+    if (!root || arriving.length === 0) continue;
+    for (const path of arriving) refuseLinkAbove(root, inside(root, path), path);
+    // The checkout, the patches or a first unpack put every file git does not
+    // ignore here, so a log among them is the newer database's own.
+    const landed = area === "work" ? (names: string[]) => unignoredAmong(cwd, names) : undefined;
+    const stray = await clearOlderPieces(arriving, root, landed);
+    // A log kept in the working copy can belong to a database git tracks, which the checkout holds.
+    if (area !== "work") for (const path of stray) strayLogs.add(`${area}/${path}`);
+  }
   let position = start;
+  // Made once every file is there: on Windows a link's kind depends on what it leads to.
+  const links: { entry: MoveEntry; link: string; target: string }[] = [];
   const fd = await open(pack, "r");
   try {
     for (const entry of manifest.entries) {
       const carried = entry.link === undefined ? entry.size : 0;
-      const skip = entry.area === "work" && !entry.ignored && !withWork;
+      const skip =
+        (entry.area === "work" && !entry.ignored && !withWork) ||
+        strayLogs.has(`${entry.area}/${entry.path}`) ||
+        isStagedSkill(entry.area, entry.path);
       if (!skip) {
-        const root = entry.area === "work" ? cwd : folders[entry.area];
+        const root = rootOf(entry.area);
         if (root) {
           const target = inside(root, entry.path);
-          refuseLinkAbove(root, target, entry.path);
-          await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-          if (existsSync(target) || isLink(target)) {
-            if (entry.area === "work" && !entry.ignored)
-              throw new Error(`${entry.path} is already in the new working copy.`);
-            await rm(target, { force: true, recursive: true });
-          }
-          if (entry.link !== undefined) await symlink(entry.link, target);
+          if (entry.link !== undefined) links.push({ entry, link: entry.link, target });
           else {
+            await makeRoom(root, target, entry);
             await extract(fd, position, entry, target);
             await chmod(target, entry.mode & 0o777);
           }
@@ -413,6 +449,99 @@ async function unpackFiles(
   } finally {
     await fd.close();
   }
+  for (const { entry, link, target } of links) {
+    const root = rootOf(entry.area) as string;
+    await makeRoom(root, target, entry);
+    await makeLink(cwd, entry, link, target);
+  }
+  for (const area of areas) {
+    const root = rootOf(area);
+    const arrived = manifest.entries.filter(
+      (entry) => entry.area === area && !isStagedSkill(area, entry.path),
+    );
+    if (root)
+      await completeGitFolders(
+        arrived.map((entry) => entry.path),
+        root,
+      );
+  }
+}
+
+/** Which of these files at `cwd`, given relative to it, git tracks or would offer to add. */
+async function unignoredAmong(cwd: string, files: string[]): Promise<ReadonlySet<string>> {
+  const found = new Set<string>();
+  // In parts, since Windows takes no command line past 32,767 characters.
+  for (let at = 0; at < files.length; at += 50) {
+    const listed = await git(
+      cwd,
+      [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ...files.slice(at, at + 50),
+      ],
+      { env: { GIT_LITERAL_PATHSPECS: "1" }, trim: false },
+    );
+    for (const file of listed.split("\0").filter(Boolean)) found.add(file);
+  }
+  return found;
+}
+
+/** Clears the way for one entry at `target`, never through a link; an uncommitted file is never replaced. */
+async function makeRoom(root: string, target: string, entry: MoveEntry): Promise<void> {
+  refuseLinkAbove(root, target, entry.path);
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+  if (!existsSync(target) && !isLink(target)) return;
+  if (isUncommitted(entry)) throw new Error(`${entry.path} is already in the new working copy.`);
+  await rm(target, { force: true, recursive: true });
+}
+
+/**
+ * Makes one link the pack carries. A standard Windows user without Developer
+ * Mode may make a junction to a folder and no other link (docs/windows.md,
+ * "The installer"). Any other link arrives there as git itself writes one: a
+ * small file holding where it leads. An uncommitted one is staged too, since
+ * only git's index then says that file is a link: unstaged, the next
+ * `git add` would commit a plain file. It is never a junction, whose folder
+ * git would read as files of the project.
+ */
+async function makeLink(
+  cwd: string,
+  entry: MoveEntry,
+  link: string,
+  target: string,
+): Promise<void> {
+  if (!isUncommitted(entry) && (await leadsToFolder(target, link)))
+    return symlink(link, target, folderLinkType());
+  try {
+    await symlink(link, target);
+  } catch (caught) {
+    const code = (caught as NodeJS.ErrnoException).code;
+    if (!hostPlatformProfile().windows || code !== "EPERM") throw caught;
+    await writeFile(target, link, { flag: "wx" });
+    if (!isUncommitted(entry)) return;
+    const blob = await git(cwd, ["hash-object", "-w", "--stdin"], { input: link });
+    await git(cwd, ["update-index", "--add", "--cacheinfo", `120000,${blob},${entry.path}`]);
+  }
+}
+
+async function leadsToFolder(target: string, link: string): Promise<boolean> {
+  const found = await stat(resolve(dirname(target), link)).catch(() => undefined);
+  return found?.isDirectory() ?? false;
+}
+
+/** A file git neither tracks nor ignores, which its trees check on arrival. */
+function isUncommitted(entry: MoveEntry): boolean {
+  return entry.area === "work" && !entry.ignored;
+}
+
+function uncommittedLinks(manifest: MoveManifest): string[] {
+  return manifest.entries
+    .filter((entry) => isUncommitted(entry) && entry.link !== undefined)
+    .map((entry) => entry.path);
 }
 
 /** The submodules the index at `cwd` names, by path. */
@@ -429,6 +558,7 @@ async function gitlinks(cwd: string): Promise<string[]> {
  * not read, so a submodule nobody could read is never taken as none.
  */
 async function checkedOutSubmodules(cwd: string): Promise<string[]> {
+  if (cloneAround(cwd)) return checkedOutInClone(cwd);
   const listed = await git(cwd, ["submodule", "status", "--recursive"], { trim: false });
   return listed
     .split("\n")
@@ -441,26 +571,42 @@ async function checkedOutSubmodules(cwd: string): Promise<string[]> {
     });
 }
 
+/** `checkedOutSubmodules` for a task's clone, whose submodules only their kept settings may read (`cloneCommands.ts`). */
+async function checkedOutInClone(cwd: string): Promise<string[]> {
+  const found: string[] = [];
+  const whole = (dir: string, args: string[]) => git(dir, args, { trim: false });
+  for (const { path } of await innerCheckouts(whole, cwd)) {
+    const inner = await checkedOutInClone(join(cwd, path));
+    found.push(path, ...inner.map((below) => `${path}/${below}`));
+  }
+  return found;
+}
+
 /**
  * Checks out each submodule the packing side had checked out, at the
  * commit the tree names, and throws unless every one is there: a move
  * never retires a submodule's checkout its destination does not hold.
  */
-async function checkOutSubmodules(cwd: string, manifest: MoveManifest): Promise<void> {
+export async function checkOutSubmodules(
+  cwd: string,
+  manifest: Pick<MoveManifest, "submodules">,
+): Promise<void> {
   if (!manifest.submodules?.length) return;
   const wanted = manifest.submodules;
   const top = (await gitlinks(cwd)).filter((path) => wanted.includes(path));
-  await git(cwd, ["submodule", "update", "--init", "--recursive", "--", ...top]).catch(
-    (caught: unknown) => {
-      throw new Error(
-        `A submodule of the moved work could not be checked out here: ${caught instanceof Error ? caught.message : String(caught)}`,
-      );
-    },
-  );
+  // Git keeps a submodule's address in the settings of the repository it is in, so a clone's
+  // own are used: the task goes on, and its container opens, only once its work is unpacked.
+  const submodule = (args: string[]) =>
+    git(cwd, ["submodule", ...args], { cloneOwnSettings: true });
+  await submodule(["update", "--init", "--recursive", "--", ...top]).catch((caught: unknown) => {
+    throw new Error(
+      `A submodule of the moved work could not be checked out here: ${caught instanceof Error ? caught.message : String(caught)}`,
+    );
+  });
   const here = await checkedOutSubmodules(cwd);
   const missing = manifest.submodules.find((path) => !here.includes(path));
   if (missing) throw new Error(`The moved work's submodule ${missing} is not checked out here.`);
-  if (await git(cwd, ["submodule", "status", "--recursive"]).then((out) => /^[+U]/m.test(out)))
+  if (await submodule(["status", "--recursive"]).then((out) => /^[+U]/m.test(out)))
     throw new Error("A submodule of the moved work is not at the commit that left.");
 }
 
@@ -480,20 +626,27 @@ const DIFF = [
 /**
  * The index's tree, and the whole working tree's - tracked and untracked,
  * never ignored - written through a throwaway index, so the checkout's own
- * index is left as it was.
+ * index is left as it was. The index's tree is read without the paths
+ * `apart` names.
  */
-async function treesOf(cwd: string): Promise<{ indexTree: string; workTree: string }> {
-  const indexTree = await git(cwd, ["write-tree"]);
-  const gitDir = await git(cwd, ["rev-parse", "--absolute-git-dir"]);
-  const scratch = join(gitDir, `infinitary-move-index-${process.pid}-${Date.now()}`);
-  try {
+async function treesOf(
+  cwd: string,
+  apart: readonly string[] = [],
+): Promise<{ indexTree: string; workTree: string }> {
+  const staged = await git(cwd, ["write-tree"]);
+  return withScratchIndex(cwd, async (scratch) => {
     const env = { GIT_INDEX_FILE: scratch };
-    await git(cwd, ["read-tree", indexTree], { env });
+    await git(cwd, ["read-tree", staged], { env });
     await git(cwd, ["add", "--all", "--", "."], { env });
-    return { indexTree, workTree: await git(cwd, ["write-tree"], { env }) };
-  } finally {
-    await rm(scratch, { force: true });
-  }
+    const workTree = await git(cwd, ["write-tree"], { env });
+    if (!apart.length) return { indexTree: staged, workTree };
+    await git(cwd, ["read-tree", staged], { env });
+    await git(cwd, ["update-index", "--force-remove", "-z", "--stdin"], {
+      env,
+      input: `${apart.join("\0")}\0`,
+    });
+    return { indexTree: await git(cwd, ["write-tree"], { env }), workTree };
+  });
 }
 
 async function entryOf(area: MoveEntry["area"], root: string, path: string): Promise<MoveEntry> {
@@ -540,6 +693,15 @@ async function keptIgnored(cwd: string, keep: readonly string[]): Promise<string
     for (const file of ignored.split("\0").filter(Boolean)) found.add(file);
   }
   return [...found].sort();
+}
+
+/** What a pack carries of a task's folder. */
+async function carriedFiles(area: MovedFolder, dir: string): Promise<string[]> {
+  return (await walk(dir)).filter((path) => !isStagedSkill(area, path));
+}
+
+function isStagedSkill(area: MoveEntry["area"], path: string): boolean {
+  return area === "sessions" && isStaging(path.split("/")[0] as string);
 }
 
 /** Every file and link under `dir`, relative to it; links are never followed. */

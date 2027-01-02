@@ -2,6 +2,7 @@ import { type FirstMatesView, OWN_FIRST_MATE } from "@shared/firstMates";
 import * as m from "@shared/i18n/messages.generated";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { ViewMac } from "../devices/viewWords";
 import { FirstMatesSectionView } from "./FirstMatesSection";
 
 /**
@@ -76,5 +77,76 @@ describe("Settings -> Devices' kept first mates", () => {
     expect(render({ id: "pro", refused: "not-kept" })).toContain(
       m.devicesFirstMatesRefusedNotKept(),
     );
+  });
+
+  it("puts the ways to connect under Add another first mate, or the organization's rule in their place", () => {
+    const open = render();
+    expect(open).toContain(m.devicesFirstMatesAdd());
+    expect(open).toContain(m.devicesFirstMatesConnect());
+    expect(open).toContain('data-setting="add-first-mate"');
+    const closed = renderToStaticMarkup(
+      <FirstMatesSectionView
+        view={{ ...VIEW, organizationAllows: ["phones"] }}
+        mac={null}
+        onShow={() => {}}
+        onLeave={async () => {}}
+      />,
+    );
+    expect(closed).toContain('data-setting="add-first-mate"');
+    expect(closed).toContain(m.settingsPolicyRemoteKindPhones());
+    expect(closed).toContain(m.settingsFirstMatesOrganization());
+    expect(closed).not.toContain("data-join-address-chip");
+  });
+
+  it("puts Set up a new first mate first, and neither way where the organization allows none", () => {
+    const at = (view: Partial<FirstMatesView>) =>
+      renderToStaticMarkup(
+        <FirstMatesSectionView
+          view={{ ...VIEW, setsUp: true, ...view }}
+          mac={null}
+          onShow={() => {}}
+          onLeave={async () => {}}
+        />,
+      );
+    const open = at({});
+    expect(open.indexOf("data-set-up-first-mate")).toBeGreaterThan(0);
+    expect(open.indexOf("data-set-up-first-mate")).toBeLessThan(
+      open.indexOf("data-join-address-chip"),
+    );
+    expect(at({ organizationAllows: ["phones"] })).not.toContain("data-set-up-first-mate");
+    expect(render()).not.toContain("data-set-up-first-mate");
+  });
+
+  // Outside request #3018: a computer added to run work only read that it took work while nothing ran there.
+  it("says a first mate that refuses this window has its work here only once that work is set up", () => {
+    const refused: ViewMac = {
+      role: "view",
+      name: "MacBook Pro",
+      address: "192.168.1.20",
+      joinedAt: new Date(2026, 9, 3, 14, 6).getTime(),
+      contact: "lost",
+      readOnly: null,
+      heardAt: null,
+      caughtUp: 0,
+      runsWork: true,
+      controlOff: true,
+    };
+    const rows = VIEW.rows.map((row) =>
+      row.id === "pro" ? { ...row, reach: "shown" as const, runsWork: true } : row,
+    );
+    const shown = (mac: ViewMac) =>
+      renderToStaticMarkup(
+        <FirstMatesSectionView
+          view={{ ...VIEW, shown: "pro", rows }}
+          mac={mac}
+          refused={null}
+          onShow={() => {}}
+          onLeave={async () => {}}
+        />,
+      );
+    expect(shown({ ...refused, workSetup: { state: "starting" } })).not.toContain(
+      m.settingsFirstMatesRunsWork(),
+    );
+    expect(shown({ ...refused, takesWork: true })).toContain(m.settingsFirstMatesRunsWork());
   });
 });

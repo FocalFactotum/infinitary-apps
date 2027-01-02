@@ -1,30 +1,52 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
 import { carryServices } from "../lib/carry.ts";
-import { execArgs } from "../lib/client.ts";
+import { listFilesInside, readFileInside, writeFileInside } from "../lib/files.ts";
+import { gitAddress } from "../lib/git.ts";
+import { attachJournal, startWithJournal } from "../lib/journal.ts";
 import {
   type DriverFacts,
+  EnvironmentError,
   type EnvironmentSpec,
+  PROTOCOL_VERSION,
   requireShape,
   specDigest,
 } from "../lib/protocol.ts";
 import { type Bench, expect, failureOfCall, lineReader, until } from "./bench.ts";
 
 export type Level = "core" | "inside" | "services";
+type Phase = <T>(name: string, run: () => Promise<T>) => Promise<T>;
 export type Check = {
   id: string;
   level: Level;
   title: string;
   /** Whether the driver claims what this checks. Absent: every driver must pass it. */
   claimed?: (facts: DriverFacts) => boolean;
-  run: (bench: Bench) => Promise<string | undefined>;
+} & (
+  | { run: (bench: Bench) => Promise<string | undefined>; runPhases?: never }
+  | { run?: never; runPhases: (bench: Bench, phase: Phase) => Promise<string | undefined> }
+);
+
+/** Leases long enough to be renewed over the way to the provider, and how long its end may take to show. */
+const lease = ({ facts }: Bench) =>
+  facts.capabilities.paid
+    ? { seconds: 40, late: 90, renewMs: 10_000 }
+    : { seconds: LEASE_SECONDS, late: 10, renewMs: 1500 };
+
+// With whatever a base has: BusyBox's programs, or a fuller system's.
+const LISTENS = (port: number) =>
+  `{ nc -z 127.0.0.1 ${port} 2>/dev/null || grep -qis ":${port.toString(16)} .* 0A " /proc/net/tcp; }`;
+const get = (port: number) => {
+  const page = `http://127.0.0.1:${port}/`;
+  // GNU's wget tries a closed connection again twenty times, for minutes.
+  return `{ if command -v curl >/dev/null; then curl -sf -m 10 ${page}; else wget -q -T 10 -O - ${page}; fi; }`;
 };
 
 const run = promisify(execFile);
@@ -46,15 +68,33 @@ async function git(folder: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-/** Git's address for a repository inside, reached through the driver's exec face alone. */
-function insideUrl(bench: Bench, id: string, path: string): string {
-  const { command, args } = bench.driver;
-  const words = [command, ...args, ...execArgs(id, ["git"])];
-  return `ext::${[...words.map((word) => word.replaceAll("%", "%%").replaceAll(" ", "% ")), "%s", path].join(" ")}`;
+/** Prints the digest of its input alone. macOS names the program otherwise. */
+const DIGEST =
+  "digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1; };";
+/** Every command line inside. */
+const COMMAND_LINES =
+  'if [ -d /proc/self ]; then cat /proc/[0-9]*/cmdline | tr "\\0" " "; else ps -A -ww -o command=; fi';
+
+/** Ends an exec process whose command has started a child: neither may run on. */
+async function endsWithItsExec(bench: Bench, id: string): Promise<void> {
+  const beat = "(while :; do echo beat; echo beat >>/tmp/beats; sleep 0.1; done) & sleep 600";
+  const { child, ended } = await bench.start(id, ["sh", "-c", beat]);
+  await lineReader(child.stdout as Readable)();
+  child.kill("SIGTERM");
+  const { failure } = await ended;
+  expect(!failure, "an ended command was called the driver's failure");
+  const count = await bench.sh(id, "wc -l </tmp/beats; sleep 0.5; wc -l </tmp/beats");
+  const [before, after] = count.split("\n").map(Number);
+  expect(before === after, "what the command started is still running");
 }
 
+/** Small, with a user of its own that is not root (memcached). Pinned, as the kit's own image is. */
+const OWN_USER_IMAGE =
+  "docker.io/library/memcached@sha256:6cddaa7796e9322de7ca2778b48ed7878c51b6514acaa68773f3282a75c76f32";
 const WORKER_HOME = "/tmp/workenv-home";
 const JOURNAL = "/tmp/workenv-journal";
+/** On a busy computer the answer to a create and a first command inside take seconds of a lease. */
+const LEASE_SECONDS = 15;
 
 async function putWorker(bench: Bench): Promise<void> {
   const put = async (path: string, content: string) => {
@@ -63,10 +103,15 @@ async function putWorker(bench: Bench): Promise<void> {
   await put(`${WORKER_HOME}/worker.sh`, await source("./worker.sh"));
   await put(`${WORKER_HOME}/attach.sh`, await source("../helpers/attach.sh"));
   await put(`${WORKER_HOME}/relay.sh`, await source("../helpers/relay.sh"));
+  await put(`${WORKER_HOME}/relay.pl`, await source("../helpers/relay.pl"));
   const task = { id: "task-1", instructions: "Say each step, then stop.", grants: [] };
   requireShape(task, "task.schema.json", "task");
   await put(`${WORKER_HOME}/task.json`, JSON.stringify(task));
 }
+
+/** A provider's own template may have no BusyBox, whose nc relay.sh needs. */
+const RELAY = `if nc --help 2>&1 | grep -q BusyBox; then exec sh ${WORKER_HOME}/relay.sh "$@"; fi
+exec perl ${WORKER_HOME}/relay.pl "$@"`;
 
 const WORKER_VALUES = {
   WORKENV_TASK: `${WORKER_HOME}/task.json`,
@@ -200,7 +245,7 @@ const numbered: Check[] = [
       const { id } = bench.shared;
       const digest = await bench.sh(
         id,
-        "head -c 1048576 /dev/urandom >big.bin && sha256sum big.bin | cut -d ' ' -f 1",
+        `${DIGEST} head -c 1048576 /dev/urandom >big.bin && digest <big.bin`,
       );
       const from = performance.now();
       const { child, ended } = await bench.start(id, ["cat", "big.bin"]);
@@ -230,14 +275,11 @@ const numbered: Check[] = [
           folder,
           "push",
           "--quiet",
-          insideUrl(bench, bench.shared.id, "repo"),
+          gitAddress(bench.driver, bench.shared.id, "repo"),
           "main:refs/heads/work",
         );
         await bench.sh(bench.shared.id, "cd repo && git checkout --quiet work");
-        const inside = await bench.sh(
-          bench.shared.id,
-          "sha256sum <repo/seed.bin | cut -d ' ' -f 1",
-        );
+        const inside = await bench.sh(bench.shared.id, `${DIGEST} digest <repo/seed.bin`);
         expect(
           inside === sha256(await readFile(join(folder, "seed.bin"))),
           "the file differs inside",
@@ -295,7 +337,13 @@ const numbered: Check[] = [
       try {
         await git(folder, "init", "--quiet");
         const ref = "refs/workenv/task-1";
-        await git(folder, "fetch", "--quiet", insideUrl(bench, id, "done"), `work/task-1:${ref}`);
+        await git(
+          folder,
+          "fetch",
+          "--quiet",
+          gitAddress(bench.driver, id, "done"),
+          `work/task-1:${ref}`,
+        );
         expect((await git(folder, "rev-parse", ref)) === head, "another commit arrived");
         expect((await git(folder, "show", `${ref}:result.txt`)) === "result", "its file differs");
         return undefined;
@@ -312,28 +360,21 @@ const numbered: Check[] = [
     async run(bench) {
       const { id } = bench.shared;
       await putWorker(bench);
-      const worker = `sh ${WORKER_HOME}/worker.sh ${JOURNAL}`;
-      const detached = `mkdir -p ${JOURNAL} && : >${JOURNAL}/inbox.ndjson && { setsid ${worker} </dev/null >/dev/null 2>&1 & }`;
-      const started = await bench.run(id, workerCommand(detached));
-      expect(started.code === 0, `the worker did not start: ${started.stderr}`);
+      const start = bench.starter(id);
+      const worker = workerCommand(`exec sh ${WORKER_HOME}/worker.sh ${JOURNAL}`);
+      await startWithJournal(start, JOURNAL, worker);
 
       const messages: Message[] = [];
+      const place = { helper: `${WORKER_HOME}/attach.sh`, folder: JOURNAL };
       const attach = async (last: number, answers: readonly object[]) => {
-        const command = ["sh", `${WORKER_HOME}/attach.sh`, JOURNAL, String(messages.length)];
-        const { child, ended } = await bench.start(id, command);
-        const input = child.stdin as Writable;
-        input.on("error", () => {});
-        for (const answer of answers) input.write(`${JSON.stringify(answer)}\n`);
-        const line = lineReader(child.stdout as Readable);
-        while (messages.length < last) {
-          const frame = JSON.parse(await line());
-          requireShape(frame, "journal.schema.json", "frame");
-          expect(frame.seq === messages.length + 1, `${frame.seq} came after ${messages.length}`);
-          messages.push(frame.message);
-          if (frame.message.id === "ask") input.write(`${JSON.stringify(ALLOW)}\n`);
+        const stream = await attachJournal(start, place, messages.length);
+        for (const answer of answers) stream.send(answer);
+        for await (const { message } of stream.frames) {
+          messages.push(message);
+          if (message.id === "ask") stream.send(ALLOW);
+          if (messages.length === last) break;
         }
-        child.kill("SIGTERM");
-        await ended;
+        await stream.detach();
       };
       await attach(DROP_AFTER, REQUESTS);
       await attach(MESSAGES, []);
@@ -354,39 +395,46 @@ const numbered: Check[] = [
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const { port } = server.address() as AddressInfo;
       const relay = async (service: string, inside: number) => {
-        const { child, ended } = await bench.start(id, [
-          "sh",
-          `${WORKER_HOME}/relay.sh`,
-          service,
-          String(inside),
-        ]);
+        const command = ["sh", "-c", RELAY, "relay", service, String(inside)];
+        const { child, ended } = await bench.start(id, command);
         const streams = { output: child.stdout as Readable, input: child.stdin as Writable };
         const carried = carryServices(streams, { page: port });
-        return async () => {
-          child.kill("SIGTERM");
-          await Promise.all([ended, carried]);
+        let over = false;
+        void ended.then(() => {
+          over = true;
+        });
+        return {
+          over: () => over,
+          stop: async () => {
+            child.kill("SIGTERM");
+            await Promise.all([ended, carried]);
+          },
         };
       };
-      const stops = await Promise.all([relay("page", 8791), relay("not-granted", 8792)]);
+      // What a machine that was paused, or whose stream was cut, can still run.
+      const before = await relay("not-granted", 8791);
+      const relays = [before];
       try {
+        const held = async () => (await bench.run(id, ["sh", "-c", LISTENS(8791)])).code === 0;
+        await until(held, 10, "the first relay's port");
+        relays.push(...(await Promise.all([relay("page", 8791), relay("not-granted", 8792)])));
+        await until(async () => before.over(), 20, "the end of the relay that was replaced");
         const listening = async () =>
-          (await bench.run(id, ["sh", "-c", "nc -z 127.0.0.1 8791 && nc -z 127.0.0.1 8792"]))
-            .code === 0;
+          (await bench.run(id, ["sh", "-c", `${LISTENS(8791)} && ${LISTENS(8792)}`])).code === 0;
         await until(listening, 10, "the relay's port");
-        const get = (inside: number) => `wget -q -T 10 -O - http://127.0.0.1:${inside}/`;
         const digests = await bench.sh(
           id,
-          `${get(8791)} | sha256sum >one & ${get(8791)} | sha256sum >two; wait; cat one two | cut -d ' ' -f 1`,
+          `${DIGEST} ${get(8791)} | digest >one & ${get(8791)} | digest >two; wait; cat one two`,
         );
         expect(
           digests === `${sha256(page)}\n${sha256(page)}`,
           "the service's answer differs inside",
         );
-        const other = await bench.run(id, ["sh", "-c", get(8792)]);
+        const other = await bench.run(id, ["sh", "-c", `${get(8792)}`]);
         expect(other.code !== 0 && other.stdout === "", "a service nobody granted answered");
         return "two connections at once, and a service without a grant stayed closed";
       } finally {
-        await Promise.all(stops.map((stop) => stop()));
+        await Promise.all(relays.map(({ stop }) => stop()));
         server.close();
       }
     },
@@ -401,7 +449,7 @@ const last: Check = {
     const { id } = bench.shared;
     const again = bench.connect();
     try {
-      await again.request("initialize", { protocolVersion: "0.1" });
+      await again.request("initialize", { protocolVersion: PROTOCOL_VERSION });
       const { environments } = await again.request("environment/list", { owner: bench.owner });
       expect(
         environments.some((one) => one.id === id),
@@ -429,6 +477,7 @@ function beyond(bench: Bench): [string, Partial<EnvironmentSpec>][] {
   const all: [boolean, string, Partial<EnvironmentSpec>][] = [
     [true, "resources.cpus", { resources: { cpus: 100_000 } }],
     [true, "resources.memoryMiB", { resources: { memoryMiB: 1_000_000_000 } }],
+    [!capabilities.base.includes("image"), "base.image", { base: { image: "any" } }],
     [!capabilities.disk, "resources.diskMiB", { resources: { diskMiB: 10_240 } }],
     [!capabilities.base.includes("template"), "base.template", { base: { template: "any" } }],
     [!capabilities.base.includes("vmImage"), "base.vmImage", { base: { vmImage: "any" } }],
@@ -447,6 +496,11 @@ function beyond(bench: Bench): [string, Partial<EnvironmentSpec>][] {
     [isolation === "none", "isolation", { isolation: "container" }],
     [capabilities.lease === "none", "lease", { lease: { seconds: 60 } }],
     [!has("windows", "amd64"), "platform.os", { platform: { os: "windows" } }],
+    [
+      !has("linux", "arm64") && !has("linux", "amd64"),
+      "platform.os",
+      { platform: { os: "linux" } },
+    ],
     [!has("macos", "arm64"), "platform.os", { platform: { os: "macos" } }],
     [
       !capabilities.workspace.includes("shared"),
@@ -457,6 +511,12 @@ function beyond(bench: Bench): [string, Partial<EnvironmentSpec>][] {
       capabilities.workspace.includes("shared"),
       "workspace.source",
       { workspace: { mode: "shared", source: join(tmpdir(), randomUUID()) } },
+    ],
+    [!capabilities.folders, "folders", { folders: [{ path: "/more", source: tmpdir() }] }],
+    [
+      capabilities.folders === true,
+      "folders.0.source",
+      { folders: [{ path: "/more", source: join(tmpdir(), randomUUID()) }] },
     ],
   ];
   return all.filter(([cannot]) => cannot).map(([, field, more]) => [field, more]);
@@ -474,7 +534,7 @@ const rules: Check[] = [
       );
       const second = bench.connect();
       try {
-        await second.request("initialize", { protocolVersion: "0.1" });
+        await second.request("initialize", { protocolVersion: PROTOCOL_VERSION });
         await Promise.all([bench.create(spec, id), bench.create(spec, id)]);
         await bench.sh(id, "echo kept >/tmp/kept");
         const again = await second.request("environment/create", { id, spec });
@@ -506,7 +566,7 @@ const rules: Check[] = [
       const other = bench.otherOwner();
       const [mine, theirs] = await Promise.all([
         bench.create(bench.spec()),
-        bench.create(bench.spec({ labels: { owner: other } })),
+        bench.create(bench.spec({ ...bench.beside(), labels: { owner: other } })),
       ]);
       const listed = await bench.list();
       expect(
@@ -572,14 +632,14 @@ const rules: Check[] = [
       const [cpus, memory] = (
         await bench.sh(
           id,
-          `cat /sys/fs/cgroup/cpu.max 2>/dev/null | awk '{ print $1 == "max" ? 1e9 : $1 / $2 }' | grep . || nproc
+          `if [ ! -d /proc/self ]; then sysctl -n hw.ncpu hw.memsize; exit; fi
+          { awk '$1 != "max" { print $1 / $2 }' /sys/fs/cgroup/cpu.max 2>/dev/null; nproc; } | sort -n | head -n 1
           { cat /sys/fs/cgroup/memory.max 2>/dev/null; awk '/MemTotal/ { printf "%.0f\\n", $2 * 1024 }' /proc/meminfo; } | grep -v max | sort -n | head -n 1`,
         )
       )
         .split("\n")
         .map(Number) as [number, number];
-      const processors = Math.min(cpus, Number(await bench.sh(id, "nproc")));
-      expect(processors <= size.cpus, `it may use ${processors} processors`);
+      expect(cpus <= size.cpus, `it may use ${cpus} processors`);
       expect(memory <= size.memoryMiB * 2 ** 20, `it may use ${memory} bytes`);
       return `${size.cpus} processors and ${size.memoryMiB} MiB`;
     },
@@ -609,7 +669,7 @@ const rules: Check[] = [
       const secret = randomUUID();
       const said = await bench.sh(
         id,
-        'printf %s "$KIT_TOKEN" | sha256sum | cut -d " " -f 1; cat /proc/[0-9]*/cmdline | tr "\\0" " "',
+        `${DIGEST} printf %s "$KIT_TOKEN" | digest; ${COMMAND_LINES}`,
         { values: { KIT_TOKEN: secret } },
       );
       expect(said.startsWith(sha256(secret)), "the command did not get the value");
@@ -629,15 +689,7 @@ const rules: Check[] = [
     async run(bench) {
       const { id } = bench.shared;
       expect((await bench.sh(id, "wc -c", { input: "12345" })) === "5", "its input did not end");
-      const beat = "while :; do echo beat; echo beat >>/tmp/beats; sleep 0.1; done";
-      const { child, ended } = await bench.start(id, ["sh", "-c", beat]);
-      await lineReader(child.stdout as Readable)();
-      child.kill("SIGTERM");
-      const { failure } = await ended;
-      expect(!failure, "an ended command was called the driver's failure");
-      const count = () => bench.sh(id, "wc -l </tmp/beats; sleep 0.5; wc -l </tmp/beats");
-      const [before, after] = (await count()).split("\n");
-      expect(before === after, "the command is still running");
+      await endsWithItsExec(bench, id);
       return undefined;
     },
   },
@@ -670,6 +722,20 @@ const rules: Check[] = [
     },
   },
   {
+    id: "side-by-side",
+    level: "core",
+    title: "Commands that start and end beside each other all run",
+    async run(bench) {
+      const { id } = bench.shared;
+      const each = async (_: unknown, at: number) => {
+        const { code, stdout } = await bench.run(id, ["sh", "-c", `echo ${at}`]);
+        expect(code === 0 && stdout.trim() === `${at}`, `command ${at} ended with ${code}`);
+      };
+      for (let turn = 0; turn < 4; turn++) await Promise.all(Array.from({ length: 8 }, each));
+      return undefined;
+    },
+  },
+  {
     id: "network-none",
     level: "core",
     title: "An environment asked to have no network has none",
@@ -677,17 +743,60 @@ const rules: Check[] = [
     async run(bench) {
       const { id, egress } = await bench.create(bench.spec({ network: { egress: "none" } }));
       expect(egress === "none", "it reports a network");
-      const others = await bench.sh(
+      // A guest keeps its network card, which then leads nowhere.
+      if (bench.facts.isolation !== "vm") {
+        const others = await bench.sh(
+          id,
+          'ls /sys/class/net | while read -r one; do cat /sys/class/net/$one/flags /dev/null | sed "s/^/$one /"; done',
+        );
+        const up = others
+          .split("\n")
+          .map((line) => line.split(" ") as [string, string])
+          .filter(([name, flags]) => name !== "lo" && (Number(flags) & 1) === 1);
+        expect(up.length === 0, `${up.map(([name]) => name).join(", ")} is up`);
+      }
+      const routes = await bench.sh(
         id,
-        'ls /sys/class/net | while read -r one; do cat /sys/class/net/$one/flags /dev/null | sed "s/^/$one /"; done',
+        `if [ -d /proc/self ]; then
+          awk 'NR > 1 && $2 == "00000000"' /proc/net/route
+          awk '$1 ~ /^0+$/ && $2 == "00" && $10 != "lo"' /proc/net/ipv6_route 2>/dev/null
+          true
+        else netstat -rn -f inet | awk '$1 == "default"'; fi`,
       );
-      const up = others
-        .split("\n")
-        .map((line) => line.split(" ") as [string, string])
-        .filter(([name, flags]) => name !== "lo" && (Number(flags) & 1) === 1);
-      expect(up.length === 0, `${up.map(([name]) => name).join(", ")} is up`);
-      const routes = await bench.sh(id, "tail -n +2 /proc/net/route");
       expect(routes === "", "it has a route out");
+      const server = createServer((_request, response) => response.end());
+      await new Promise<void>((resolve) => server.listen(0, resolve));
+      const { port } = server.address() as AddressInfo;
+      const mine = Object.values(networkInterfaces())
+        .flatMap((all) => all ?? [])
+        .filter(({ family, internal }) => family === "IPv4" && !internal);
+      try {
+        for (const { address } of mine) {
+          const reach = await bench.run(id, ["nc", "-z", "-w", "3", address, String(port)]);
+          expect(reach.code !== 0, "it reaches this computer");
+        }
+      } finally {
+        server.close();
+      }
+      return undefined;
+    },
+  },
+  {
+    id: "image-user",
+    level: "core",
+    title: "An image whose own user is not root works in its workspace and beside it",
+    claimed: (facts) => facts.capabilities.base.includes("image"),
+    async run(bench) {
+      const base = { image: OWN_USER_IMAGE };
+      const workspace = { mode: "inside", path: "/made/for/copy" } as const;
+      const { id } = await bench.create(bench.spec({ base, workspace }));
+      try {
+        expect((await bench.sh(id, "id -u")) !== "0", "a command does not run as the image's user");
+        const said = await bench.sh(id, "echo here >file && mkdir ../beside && cat file");
+        expect(said === "here", "the file's content differs");
+      } finally {
+        await bench.destroy(id);
+      }
       return undefined;
     },
   },
@@ -718,6 +827,8 @@ const rules: Check[] = [
           "its parent is shared",
         );
         await bench.sh(id, "rm inside.txt");
+        // Its commands can run as another user than an environment's without a share.
+        await endsWithItsExec(bench, id);
         await bench.destroy(id);
         expect(
           (await readFile(join(folder, "outside.txt"), "utf8")) === "from outside",
@@ -730,32 +841,266 @@ const rules: Check[] = [
     },
   },
   {
+    id: "folders",
+    level: "core",
+    title:
+      "Each further folder is the host's own at its path, and what is written there is the person's",
+    claimed: (facts) => facts.capabilities.folders === true,
+    async run(bench) {
+      const parent = await mkdtemp(join(tmpdir(), "workenv kit "));
+      // The host's own paths, spaces included, as an orchestrator that keeps its paths asks for.
+      const folders = ["first", "second one"].map((name) => join(parent, name));
+      try {
+        for (const folder of folders) {
+          await run("mkdir", [folder]);
+          await writeFile(join(folder, "outside.txt"), folder);
+        }
+        await writeFile(join(parent, "beside.txt"), "not shared");
+        const { id } = await bench.create(
+          bench.spec({ folders: folders.map((folder) => ({ path: folder, source: folder })) }),
+        );
+        const person = (await stat(parent)).uid;
+        for (const folder of folders) {
+          const read = await bench.run(id, ["cat", join(folder, "outside.txt")]);
+          expect(read.stdout === folder, `${folder} is not inside`);
+          const made = join(folder, "made", "inside.txt");
+          await bench.sh(id, `mkdir '${join(folder, "made")}' && echo inside >'${made}'`);
+          expect((await readFile(made, "utf8")) === "inside\n", "the file did not come out");
+          expect((await stat(made)).uid === person, "a file from inside is not the person's");
+        }
+        const beside = await bench.run(id, ["cat", join(parent, "beside.txt")]);
+        expect(beside.code !== 0, "their parent is shared");
+        await bench.sh(id, "echo written >here.txt && test -w ~");
+        await bench.destroy(id);
+        for (const folder of folders) {
+          const left = await readFile(join(folder, "outside.txt"), "utf8");
+          expect(left === folder, "destroy took it");
+        }
+        return undefined;
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     id: "lease",
     level: "core",
     title: "A lease ends the environment unless renewed, with no driver running",
     claimed: (facts) => ["environment", "provider"].includes(facts.capabilities.lease),
     async run(bench) {
-      const seconds = 6;
+      const { seconds, late, renewMs } = lease(bench);
       const renews = bench.facts.capabilities.methods.includes("lease/renew");
       const spec = bench.spec({ lease: { seconds } });
-      const [left, renewed] = await Promise.all([bench.create(spec), bench.create(spec)]);
-      expect(left.leaseEndsAt && renewed.leaseEndsAt, "it does not say when the lease ends");
-      const ready = async (id: string) =>
-        (await bench.list()).some((one) => one.id === id && one.state === "ready");
       let renewing: Promise<unknown> | undefined;
-      const renew = () => {
-        renewing = bench.connection.request("lease/renew", { id: renewed.id, owner: bench.owner });
-        renewing.catch(() => {});
-      };
-      const timer = renews ? setInterval(renew, 1500) : undefined;
+      let timer: NodeJS.Timeout | undefined;
+      const renewed = bench.create(spec).then((made) => {
+        // From the moment it is ready, since the other one may take longer than a whole lease.
+        const renew = () => {
+          renewing = bench.connection.request("lease/renew", { id: made.id, owner: bench.owner });
+          renewing.catch(() => {});
+        };
+        if (renews) timer = setInterval(renew, renewMs);
+        return made;
+      });
       try {
-        await until(async () => !(await ready(left.id)), seconds + 10, "the end of the lease");
+        const [left, kept] = await Promise.all([bench.create(spec), renewed]);
+        expect(left.leaseEndsAt && kept.leaseEndsAt, "it does not say when the lease ends");
+        // Of this one alone, since a list also waits for the environments of the checks beside this one.
+        const ended = async () => {
+          try {
+            const { state } = await bench.connection.request("environment/get", { id: left.id });
+            return state !== "ready";
+          } catch (error) {
+            // A provider may remove what ended.
+            if (error instanceof EnvironmentError && error.failure.field === "id") return true;
+            throw error;
+          }
+        };
+        await until(ended, seconds + late, "the end of the lease");
         await renewing;
-        if (renews) expect(await ready(renewed.id), "a renewed lease ended too");
+        const listed = await bench.list();
+        const ready = (id: string) => listed.some((one) => one.id === id && one.state === "ready");
+        expect(!ready(left.id), "the list still says that the ended one is ready");
+        if (renews) expect(ready(kept.id), "a renewed lease ended too");
       } finally {
+        await renewed.catch(() => {});
         clearInterval(timer);
       }
       return renews ? "one left to end, one renewed" : "one left to end";
+    },
+  },
+  {
+    id: "files",
+    level: "core",
+    title:
+      "Files of any bytes and any name read back as they were written, over the exec face alone",
+    async run(bench) {
+      const start = bench.starter((await bench.create(bench.spec())).id);
+      const every = Buffer.from(Array.from({ length: 256 }, (_, index) => index));
+      const files = new Map([
+        ["/tmp/kit-files/every byte", every],
+        ["/tmp/kit-files/-n é '$HOME\"", randomBytes(300_000)],
+        ["/tmp/kit-files/deep/er/empty", Buffer.alloc(0)],
+      ]);
+      for (const [path, bytes] of files) await writeFileInside(start, path, bytes);
+      for (const [path, bytes] of files) {
+        const back = await readFileInside(start, path);
+        expect(Buffer.isBuffer(back) && back.equals(bytes), `${path} came back changed`);
+      }
+      const listed = [...(await listFilesInside(start, ["/tmp/kit-files", "/no-such"])).keys()];
+      expect(listed.sort().join() === [...files.keys()].sort().join(), `it lists ${listed}`);
+      expect((await readFileInside(start, "/no-such")) === "missing", "a missing file was read");
+      return undefined;
+    },
+  },
+  {
+    id: "start",
+    level: "core",
+    title: "A stopped environment starts again with its files",
+    claimed: ({ capabilities, isolation }) =>
+      capabilities.methods.includes("environment/start") &&
+      (capabilities.lease !== "none" || isolation === "vm"),
+    async runPhases(bench, phase) {
+      const { seconds, late } = lease(bench);
+      const leased = bench.facts.capabilities.lease !== "none";
+      const run = async (time: Phase) => {
+        const { id } = await time("initial boot", () =>
+          bench.create(bench.spec(leased ? { lease: { seconds } } : {})),
+        );
+        await time("stopping", async () => {
+          await bench.sh(id, "echo kept >kept.txt");
+          // Without a lease a guest is turned off from inside, and its stream drops as it goes.
+          if (!leased) {
+            await bench.run(id, ["sh", "-c", "sync; exec $(command -v sudo) shutdown -h now"]);
+          }
+          const turnedOff = async () =>
+            (await bench.connection.request("environment/get", { id })).state === "stopped";
+          await until(turnedOff, leased ? seconds + late : 60, "its end");
+        });
+        await time("restart", async () => {
+          const again = await bench.connection.request("environment/start", {
+            id,
+            owner: bench.owner,
+          });
+          expect(again.state === "ready", `its state is ${again.state}`);
+          expect((await bench.sh(id, "cat kept.txt")) === "kept", "its file is gone");
+        });
+        return undefined;
+      };
+      // An offline guest can wait for its absent network on both the initial boot and the restart.
+      return leased ? phase("leased restart", () => run((_name, step) => step())) : run(phase);
+    },
+  },
+  {
+    id: "stop",
+    level: "core",
+    title: "An environment its owner stopped runs nothing, keeps its files and starts again",
+    claimed: ({ capabilities }) => capabilities.methods.includes("environment/stop"),
+    async runPhases(bench, phase) {
+      const { owner, connection } = bench;
+      const { id } = await phase("initial boot", () => bench.create(bench.spec()));
+      const stopping = await phase("stopping", async () => {
+        const stranger = { id, owner: bench.otherOwner() };
+        const notStopped = await failureOfCall(
+          connection.request("environment/stop", stranger),
+          "another owner's stop",
+        );
+        expect(notStopped.field === "owner", `it was refused as ${notStopped.field}`);
+        // The last thing it does before its stop, so that nothing else has written the file out.
+        await bench.sh(id, "echo kept >kept.txt");
+        const from = performance.now();
+        const stopped = await Promise.all(
+          [1, 2].map(() => connection.request("environment/stop", { id, owner })),
+        );
+        const took = ms(from);
+        expect(
+          stopped.every(({ state }) => state === "stopped"),
+          "it did not stop",
+        );
+        expect(
+          (await bench.list()).some((one) => one.id === id && one.state === "stopped"),
+          "it is not listed as stopped",
+        );
+        expect((await bench.run(id, ["true"])).failure, "a command ran in it");
+        return took;
+      });
+      const starting = await phase("restart", async () => {
+        const back = performance.now();
+        const again = await connection.request("environment/start", { id, owner });
+        expect(again.state === "ready", `its state is ${again.state}`);
+        const took = ms(back);
+        expect((await bench.sh(id, "cat kept.txt")) === "kept", "its file is gone");
+        return took;
+      });
+      return `stopped in ${stopping}, started in ${starting}`;
+    },
+  },
+  {
+    id: "pause",
+    level: "core",
+    title: "A paused environment goes on where it was, and only for its owner",
+    claimed: ({ capabilities }) => capabilities.methods.includes("environment/pause"),
+    async runPhases(bench, phase) {
+      const { owner, connection } = bench;
+      const { id } = await phase("initial boot", () => bench.create(bench.spec()));
+      return phase("pause and resume", async () => {
+        // It holds the word in its memory alone until it is asked for it.
+        const word = randomUUID();
+        const holds =
+          'read -r word <"$1"; rm "$1"; while [ ! -e /tmp/kit-ask ]; do sleep 0.2; done; echo "$word" >/tmp/kit-said';
+        await bench.sh(id, "cat >/tmp/kit-word", { input: `${word}\n` });
+        await startWithJournal(bench.starter(id), "/tmp/kit-paused", [
+          ...["sh", "-c", holds],
+          ...["holds", "/tmp/kit-word"],
+        ]);
+        const held = async () => (await bench.run(id, ["test", "-e", "/tmp/kit-word"])).code === 1;
+        await until(held, 10, "the program's start");
+
+        const stranger = { id, owner: bench.otherOwner() };
+        const notPaused = await failureOfCall(
+          connection.request("environment/pause", stranger),
+          "another owner's pause",
+        );
+        expect(notPaused.field === "owner", `it was refused as ${notPaused.field}`);
+        const from = performance.now();
+        const paused = await Promise.all(
+          [1, 2].map(() => connection.request("environment/pause", { id, owner })),
+        );
+        const pausing = ms(from);
+        expect(
+          paused.every(({ state }) => state === "paused"),
+          "it is not paused",
+        );
+        expect(
+          (await bench.list()).some((one) => one.id === id && one.state === "paused"),
+          "it is not listed as paused",
+        );
+        expect((await bench.run(id, ["true"])).failure, "a command ran in it");
+        const notResumed = await failureOfCall(
+          connection.request("environment/resume", stranger),
+          "another owner's resume",
+        );
+        expect(notResumed.field === "owner", `it was refused as ${notResumed.field}`);
+        // Longer than the clock may be wrong by, below.
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+
+        const back = performance.now();
+        const resumed = await Promise.all(
+          [1, 2].map(() => connection.request("environment/resume", { id, owner })),
+        );
+        const resuming = ms(back);
+        expect(
+          resumed.every(({ state }) => state === "ready"),
+          "it did not go on",
+        );
+        const clock = Number(await bench.sh(id, "date +%s"));
+        const behind = Math.abs(Date.now() / 1000 - clock);
+        expect(behind < 3, `its clock is ${Math.round(behind)} s off`);
+        await bench.sh(id, "touch /tmp/kit-ask");
+        const said = async () => (await bench.run(id, ["cat", "/tmp/kit-said"])).stdout.trim();
+        await until(async () => (await said()) === word, 10, "the held word");
+        return `paused in ${pausing}, went on in ${resuming}`;
+      });
     },
   },
   {
@@ -766,10 +1111,12 @@ const rules: Check[] = [
       const { failure } = await bench.run(randomUUID(), ["true"]);
       expect(failure, "an exec in no environment gave no failure");
       requireShape(failure, "driver.schema.json#/$defs/failure", "failure");
-      const spec = bench.spec({
-        base: { image: bench.image.replace(/@.*|:[^/:]*$|$/, `@sha256:${"0".repeat(64)}`) },
-      });
-      if (bench.facts.capabilities.base.includes("image")) {
+      const { image, vmImage } = bench.from.base;
+      const named = image ?? vmImage;
+      if (named !== undefined) {
+        const nobodys = named.replace(/@.*|:[^/:]*$|$/, `@sha256:${"0".repeat(64)}`);
+        const base = image === undefined ? { vmImage: nobodys } : { image: nobodys };
+        const spec = bench.spec({ base });
         const missing = await failureOfCall(bench.create(spec), "an image nobody has");
         expect(missing.kind !== "task", "a missing image was called the task's failure");
       }
@@ -779,7 +1126,7 @@ const rules: Check[] = [
 ];
 
 /** Check 1 makes the environment that the shared checks use, and check 11 destroys it. */
-const USES_SHARED = new Set(["exec-variable", "exec-end", "live-input"]);
+const USES_SHARED = new Set(["exec-variable", "exec-end", "live-input", "side-by-side"]);
 export const FIRST = numbered[0] as Check;
 export const SHARED = [...numbered.slice(1), ...rules.filter(({ id }) => USES_SHARED.has(id))];
 export const LAST = last;

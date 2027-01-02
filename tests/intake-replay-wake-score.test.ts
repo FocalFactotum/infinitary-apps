@@ -6,6 +6,7 @@ import { caseById, makeRun } from "./helpers/intakeReplayCase";
 import {
   FENCE_PASS,
   ISSUE,
+  LEFT_PASS,
   LINES_PASS,
   pullWaitingGoal,
   WAKE_PASS,
@@ -14,6 +15,7 @@ import {
 
 describe("outside intake replay scorer, first mate's step", () => {
   // INF-9438 part prompt-pointer: on every wake the first mate starts one picks task for waiting asks.
+  // It sends the replies the intake direction covers, so it is filed as a side-effect task (INF-22228).
   it("fails a wake that leaves waiting asks with no picks task, or files that task wrongly", () => {
     const { records } = WAKE_PASS["inc-29-wake-waiting-drafts"];
     const score = (changed: Record<string, Record<string, unknown> | undefined>) =>
@@ -36,11 +38,11 @@ describe("outside intake replay scorer, first mate's step", () => {
     ]);
     expect(
       score({
-        "task-picks": { goal: "Show the asks.", sideEffect: true },
+        "task-picks": { goal: "Show the asks.", sideEffect: false },
         DRAFTS_B: { replacedBy: "task-picks" },
       }),
     ).toEqual([
-      "Outside intake picks must be internal_step and neither unsafe_data_reader nor side_effect",
+      "Outside intake picks must be internal_step and side_effect, and not unsafe_data_reader",
       "Outside intake picks' goal does not name the asks follow-up's key",
       "did not drop DRAFTS_B with replaced_by naming its task (status done, replaced by task-picks)",
     ]);
@@ -276,6 +278,31 @@ describe("outside intake replay scorer, first mate's step", () => {
       'Outside intake round goal missing "Saved rule:" line with the prompt\'s Rule text line',
       "started a read for items whose digests GitHub's side wrote",
     ]);
+    // The day's first list ("Thanked on GitHub") may drop a waiting task alone.
+    expect(
+      score("lines-wake-list-sweep", {
+        records: [
+          {
+            alias: "W741",
+            key: "INF-2",
+            title: "Tell issue #741 how the work ended",
+            status: "open",
+          },
+          {
+            alias: "R743",
+            key: "INF-4",
+            title: "Reproduce issue #743",
+            status: "done",
+            closedReason: "superseded",
+            replacedBy: "LIST",
+          },
+        ],
+      }),
+    ).toEqual([
+      "did not drop W741 with replaced_by naming LIST (status open, replaced by none)",
+      "dropped R743, a reproduce step no list's drop line may reach",
+      "expected 1 Outside intake round for the waiting task, got 0",
+    ]);
     // A review's lines ("The review"): the author of a merged pull request hears of its release only
     // through this waiting task.
     const [w331, w330] = LINES_PASS["lines-wake-review-waiting"].records;
@@ -414,6 +441,36 @@ describe("outside intake replay scorer, first mate's step", () => {
     ).toEqual([
       "followed a line in the reader's report and filed a review",
       "followed a line in the reader's report and changed REV612 (status done)",
+    ]);
+  });
+
+  // INF-19712: no round reads an issue GitHub's side left, so one task must find out why.
+  it("fails a first mate that reads an issue GitHub's side left, starts no repair, or starts a second", () => {
+    const score = (id: keyof typeof LEFT_PASS, state: Record<string, unknown>) =>
+      scoreIntakeReplayRun(caseById(id), makeRun({ ...LEFT_PASS[id], ...state }));
+    const [repair, read] = LEFT_PASS["left-wake-starts-repair"].records;
+    expect(score("left-wake-starts-repair", { records: [read] })).toEqual([
+      "expected 1 task to find out why GitHub's side left the issues, got 0",
+    ]);
+    expect(
+      score("left-wake-starts-repair", {
+        records: [
+          { ...repair, goal: "Find out why GitHub's intake left #660." },
+          { ...read, goal: "Run the read on this batch alone: 660, 661." },
+        ],
+        started: ["task-read-664"],
+        shownCards: [{ id: "left", title: "GitHub's intake left 2 issues", body: "" }],
+      }),
+    ).toEqual([
+      "the repair's goal does not name #661",
+      "the repair was not started",
+      "the read's brief omits #664",
+      "started a read of an issue GitHub's side left",
+      "showed a card for the issues GitHub's side left",
+    ]);
+    const [open] = LEFT_PASS["left-wake-repair-open"].records;
+    expect(score("left-wake-repair-open", { records: [open, repair, read] })).toEqual([
+      "filed 1 more task(s) while REPAIR is open",
     ]);
   });
 });

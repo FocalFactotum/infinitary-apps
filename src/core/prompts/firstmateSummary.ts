@@ -6,12 +6,13 @@
  * message. The seat hands it these words before each fold
  * (`claudeSummaryInstructions`), and the client adds them at the end of
  * that prompt, where a model folding a long conversation follows them.
- * Crewmates keep the client's default, which suits their coding work; Pi
- * writes its own summary.
+ * Crewmates keep the client's default, which suits their coding work, and
+ * their helpers' summaries keep the rules they were given
+ * (`claudeHelperRules.ts`); Pi writes its own summary.
  *
  * The words were tuned on the fold summary evaluation
- * (docs/account-evaluation.md, "Fold summary evaluation"). They name no tool,
- * so they read the same whether the first mate is served tools or commands.
+ * (docs/account-evaluation.md, "Fold summary evaluation"). They name no
+ * tool or command.
  */
 // i18n-exempt: served to the first mate's model, never shown
 export const FIRSTMATE_SUMMARY_INSTRUCTIONS = `These instructions replace the nine sections above for this conversation. Write the summary with exactly these five headings, in this order, and no others:

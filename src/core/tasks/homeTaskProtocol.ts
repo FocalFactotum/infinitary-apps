@@ -2,6 +2,7 @@ import type { CardObservation } from "@shared/cards";
 import type { LoadRun } from "@shared/load";
 import type { TaskTime, TaskTimeSpan } from "@shared/taskTime";
 import type { CrewSupervisor } from "../orchestrator/crewSupervisor";
+import { savedAsksByTask } from "../orchestrator/savedAskRecord";
 import { takeOwnTurn } from "../ownTurns";
 import { type AppPaths, crewmateCardPicturesDir } from "../paths";
 import { readKeptValidationEvidence } from "../pi/validationEvidence";
@@ -20,11 +21,17 @@ import { inTurns } from "../turnParts";
 import type { RepoRegistry } from "../workspace/repoRegistry";
 import { CrewTurnSpans } from "./crewTurnSpans";
 import type { startHomeCrewRecords } from "./homeCrewRecords";
+import { startHoldsOf } from "./startWaits";
 import { TaskProtocol } from "./taskProtocol";
 import type { TaskProtocolOptions } from "./taskProtocolOptions";
 import type { TaskReadAhead, TaskTimeRead } from "./taskQuery";
 import type { TaskService } from "./taskService";
-import { TIME_EVENT_KINDS, taskTimeFrom } from "./taskTimeRead";
+import {
+  type TaskTimeSources,
+  TIME_EVENT_KINDS,
+  taskTimeFrom,
+  unsplitTimeFrom,
+} from "./taskTimeRead";
 
 /**
  * What the task protocol reads from work built after it: each is filled in
@@ -40,6 +47,8 @@ export type LateTaskFacts = Partial<
     | "cost"
     | "runsOn"
     | "place"
+    | "sandbox"
+    | "crewMove"
     | "computerMove"
   >
 > & {
@@ -79,7 +88,7 @@ export function startHomeTaskProtocol({
   cardStore: CardStore;
   crewRecords: ReturnType<typeof startHomeCrewRecords>;
   ledger: DecisionStore;
-  settings: Pick<SettingsStore, "getRoutingSettings">;
+  settings: Pick<SettingsStore, "getRoutingSettings" | "getFirstmateSavedAsks">;
   /**
    * The record process, when the host has one: the window's search of earlier
    * work and an agent's by-key read ahead run in it, off this thread.
@@ -111,22 +120,23 @@ export function startHomeTaskProtocol({
   // Where a task's time went, from what each owner keeps, read now; the
   // record's Timeline tab and the crew's tasks key read share it, and only a
   // close keeps its totals (docs/task-record.md, "A finished task's time, kept").
-  const timeOf = (
+  const timeSources = (
     record: TaskRecord,
     events: readonly TaskEvent[] = tasks.eventsOfKinds(record.id, TIME_EVENT_KINDS),
     observations: readonly CardObservation[] = cardStore.observationsForTask(record.id),
     turns: readonly TaskTimeSpan[] = crewTurns.of(record),
-  ) =>
-    taskTimeFrom({
-      record,
-      events,
-      children: tasks.graph.children(record.id),
-      observations,
-      turns,
-      runs: late.loadRuns?.(record) ?? [],
-      runningTurnFrom: late.turnStartedAt?.(record) ?? null,
-      now: Date.now(),
-    });
+  ): TaskTimeSources => ({
+    record,
+    events,
+    children: tasks.graph.children(record.id),
+    startHolds: startHoldsOf(tasks, record, events),
+    observations,
+    turns,
+    runs: late.loadRuns?.(record) ?? [],
+    runningTurnFrom: late.turnStartedAt?.(record) ?? null,
+    now: Date.now(),
+  });
+  const timeOf = (...read: Parameters<typeof timeSources>) => taskTimeFrom(timeSources(...read));
   // Each close keeps the totals of the same read, once, in its own commit.
   // Its crewmate's sessions, the long part of it, can be read ahead, and then
   // the whole read once: its totals are dropped, but the task's events and
@@ -157,6 +167,7 @@ export function startHomeTaskProtocol({
       snapshot: () => late.cardStack?.cards.taskSnapshot() ?? [],
       forTask: (taskId, extraIds, evidence) =>
         taskCardRowsWithHolds(cardStore, taskId, extraIds, evidence),
+      answeredCardOf: (taskId) => late.cardStack?.cards.answeredCardOf(taskId),
       observationsForTask: (taskId) => cardStore.observationsForTaskParts(taskId),
     },
     beforePush: () => late.cardStack?.cards.flushBroadcast(),
@@ -178,18 +189,19 @@ export function startHomeTaskProtocol({
     // What a crewmate did, from its kept session.
     actions: (record) => crewActions.of(record),
     said: (record) => crewActions.said(record),
-    transcript: {
-      of: (record, events, closed, served) => crewTranscripts.of(record, events, closed, served),
-      result: (record, ref) => crewTranscripts.result(record, ref),
-      picture: (record, ref) => crewTranscripts.picture(record, ref),
-      tail: (transcript, base) => crewTranscripts.tail(transcript, base),
-    },
+    transcript: crewTranscripts,
     // And where a task runs, which the crew supervisor decides.
     cost: (record) => late.cost?.(record),
-    time: (record, events, evidence) => timeOf(record, events, evidence),
+    time: (record, events, evidence) => {
+      const sources = timeSources(record, events, evidence);
+      return { time: unsplitTimeFrom(sources), splitTime: taskTimeFrom(sources) };
+    },
     runsOn: (record) => late.runsOn?.(record),
     place: (record) => late.place?.(record),
+    sandbox: (record) => late.sandbox?.(record),
+    crewMove: (record) => late.crewMove?.(record),
     computerMove: (record) => late.computerMove?.(record) ?? {},
+    savedAsks: () => savedAsksByTask(settings.getFirstmateSavedAsks()),
     startAttempt: (taskId) => tasks.starts.startAttemptOf(taskId),
     // The crewmate's solid on the orbit: the slot its newest routing chose.
     tiers: (taskIds) => servedSlots(ledger, taskIds),
@@ -235,6 +247,8 @@ export function attachCrewFacts(
 ): void {
   late.runsOn = (record) => supervisor.placement.runsOnFact(record);
   late.place = (record) => supervisor.placement.taskPlace(record);
+  late.sandbox = (record) => supervisor.placement.taskSandbox(record);
+  late.crewMove = (record) => supervisor.placement.crewMove(record);
   late.computerMove = (record) => ({
     ...supervisor.moves.computerMoveFacts(record),
     ...supervisor.moves.modelSwitchFacts(record),

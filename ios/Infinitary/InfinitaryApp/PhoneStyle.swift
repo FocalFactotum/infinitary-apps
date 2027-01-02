@@ -1,3 +1,4 @@
+import InfinitaryKit
 import SwiftUI
 
 /// INF-589 item 15: one reading column, centred, holds the card, its pager, the message box, Tasks and Activity on any width.
@@ -250,17 +251,39 @@ struct PhoneChoiceStyle: ButtonStyle {
     /// The button a call's voice got ready: a ring just outside the button, as the Mac's window draws it, so it shows
     /// on the accent-filled default too, which an edge of the same accent would vanish into.
     var armed = false
-    @Environment(\.isEnabled) private var enabled
 
     init(_ kind: Kind, chosen: Bool = false, armed: Bool = false) { self.kind = kind; self.chosen = chosen; self.armed = armed }
     init(primary: Bool, danger: Bool = false) { kind = primary ? .primary : danger ? .danger : .secondary }
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: PhoneTheme.controlRadius, style: .continuous)
         configuration.label
-            .font(PhoneFont.callout)
-            .foregroundStyle(kind == .primary ? PhoneTheme.onAccent : kind == .danger ? PhoneTheme.danger : kind == .muted ? PhoneTheme.muted : PhoneTheme.text)
             .padding(.horizontal, PhoneTheme.space4).padding(.vertical, PhoneTheme.space2)
+            .modifier(PhoneChoiceFace(kind: kind, chosen: chosen, armed: armed, pressed: configuration.isPressed))
+    }
+}
+
+/// A choice's drawn face, which a plain choice and a button with a menu (`PhoneMenuSplit`) share.
+struct PhoneChoiceFace: ViewModifier {
+    let kind: PhoneChoiceStyle.Kind
+    var chosen = false
+    var armed = false
+    var pressed = false
+    @Environment(\.isEnabled) private var enabled
+
+    static func words(_ kind: PhoneChoiceStyle.Kind) -> Color {
+        switch kind {
+        case .primary: PhoneTheme.onAccent
+        case .danger: PhoneTheme.danger
+        case .muted: PhoneTheme.muted
+        case .secondary: PhoneTheme.text
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneTheme.controlRadius, style: .continuous)
+        content
+            .font(PhoneFont.callout)
+            .foregroundStyle(Self.words(kind))
             .frame(minHeight: PhoneChoiceRow.drawnHeight)
             .background { if kind == .primary { shape.fill(PhoneTheme.accent) } }
             .overlay {
@@ -273,10 +296,22 @@ struct PhoneChoiceStyle: ButtonStyle {
                         .strokeBorder(PhoneTheme.accent, lineWidth: 2).padding(-3)
                 }
             }
-            .opacity(chosen || armed ? 1 : !enabled ? 0.5 : configuration.isPressed ? 0.7 : 1)
+            .opacity(chosen || armed ? 1 : !enabled ? 0.5 : pressed ? 0.7 : 1)
             .padding(.vertical, (44 - PhoneChoiceRow.drawnHeight) / 2)
             .contentShape(Rectangle())
     }
+}
+
+/// A pressed control whose change only the computer can judge: its words give way to the spinner in the room they hold.
+struct PhoneWorkingMark: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        content.opacity(on ? 0 : 1).overlay { if on { ProgressView().accessibilityLabel(PhoneMessages.phoneComposerWorking()) } }
+    }
+}
+
+extension View {
+    func phoneWorking(_ on: Bool) -> some View { modifier(PhoneWorkingMark(on: on)) }
 }
 
 /// The Mac's footer row: choices keep their own width, sit at the trailing edge and wrap onto another line

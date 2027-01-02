@@ -4,9 +4,11 @@ import { GATE_CALL_MAX, GATE_INPUT_MAX } from "@shared/actionGate";
 import { APP_AXI_COMMAND, bridgedToolFromShellCommand } from "../axi/appToolRegistry";
 import { APP_COMMAND_TOOL_NAME, ownTaskCommand } from "../axi/names";
 import { INTEGRATIONS_COMMAND } from "../integrations/commandWords";
+import { hostPlatform } from "../platform";
 import { outsideWorkingCopy, workingCopyPath } from "../session/fencedReads";
 import { CLAUDE_SEAT_TOOL_SERVER } from "../storage/sessionReader";
 import { keyOf } from "./actionOrder";
+import { changedText, changedTextRefusal, type LineShell } from "./shellText";
 
 /**
  * The gate's first step, typed per runtime (docs/action-gate.md, "The
@@ -41,14 +43,23 @@ export function editsInside(cwd: string, path: string): boolean {
  * The words of a command line that runs one program with no shell operator
  * outside quotes, no expansion and no second line, or undefined. Single
  * quotes keep everything; double quotes keep all but `$`, a backtick and a
- * backslash, which end the read.
+ * backslash, which end the read. In a POSIX shell's line (`posix`) a backslash
+ * may escape the two quotes a sentence needs, `'\''` between single quotes and
+ * `\"` inside double ones; PowerShell reads both another way, so there any
+ * backslash outside single quotes ends the read.
  */
-export function singleCommandWords(line: string): string[] | undefined {
+export function singleCommandWords(line: string, posix: boolean): string[] | undefined {
   const words: string[] = [];
   let word = "";
   let started = false;
   let quote: "'" | '"' | undefined;
-  for (const char of line) {
+  for (let i = 0; i < line.length; i++) {
+    const char = line.charAt(i);
+    if (posix && char === "\\" && quote !== "'" && line[i + 1] === (quote ?? "'")) {
+      word += line.charAt(++i);
+      started = true;
+      continue;
+    }
     if (quote === "'") {
       if (char === "'") quote = undefined;
       else word += char;
@@ -87,10 +98,11 @@ export function singleCommandWords(line: string): string[] | undefined {
  * integrations command passes because the one consent check applies the
  * crew's mode to each outside write it asks (docs/action-gate.md, step 3).
  * `shell` is false for a line a crewmate's command tool carries, which runs
- * no program (`crewCommandTool.ts`).
+ * no program (`crewCommandTool.ts`). `posix` is false where the line may run
+ * in PowerShell.
  */
-export function runsAppCommand(line: string, shell = true): boolean {
-  const words = singleCommandWords(line.trim());
+export function runsAppCommand(line: string, { shell = true, posix = true } = {}): boolean {
+  const words = singleCommandWords(line.trim(), posix);
   const program = words?.[0];
   if (!words || !program || /[\\/]/.test(program)) return false;
   if (ownTaskCommand(program) === INTEGRATIONS_COMMAND) return true;
@@ -131,7 +143,7 @@ const CLAUDE_APP_COMMAND = `${CLAUDE_APP_PREFIX}${APP_COMMAND_TOOL_NAME}`;
 export function claudePass(cwd: string, tool: string, input: unknown): GatePass | undefined {
   if (tool === CLAUDE_APP_COMMAND || tool === "Bash") {
     const command = text(input, "command");
-    return command && runsAppCommand(command, tool === "Bash") ? "app" : undefined;
+    return command && runsAppCommand(command, { shell: tool === "Bash" }) ? "app" : undefined;
   }
   if (tool.startsWith(CLAUDE_APP_PREFIX)) return "app";
   if (CLAUDE_READS.has(tool)) return "read";
@@ -171,9 +183,15 @@ export function piPass(
  * Protocol's own kind and locations. `appTool` is whether the call names one
  * of the session's own app tools: the program names them with or without
  * their server (`report`, `infinitary/report`, `mcp_infinitary_report`), so
- * the session that knows its tools says so (`appToolCall`).
+ * the session that knows its tools says so (`appToolCall`). `posix` is
+ * false on Windows, where Antigravity runs its commands in PowerShell.
  */
-export function acpPass(cwd: string, call: Json, appTool: boolean): GatePass | undefined {
+export function acpPass(
+  cwd: string,
+  call: Json,
+  appTool: boolean,
+  posix = hostPlatform() !== "win32",
+): GatePass | undefined {
   if (appTool) return "app";
   const kind = typeof call.kind === "string" ? call.kind : "";
   if (kind === "read" || kind === "search" || kind === "think") return "read";
@@ -186,7 +204,7 @@ export function acpPass(cwd: string, call: Json, appTool: boolean): GatePass | u
   }
   if (kind === "execute") {
     const command = text(call.rawInput, "command") ?? text(call.rawInput, "CommandLine");
-    return command && runsAppCommand(command) ? "app" : undefined;
+    return command && runsAppCommand(command, { posix }) ? "app" : undefined;
   }
   return undefined;
 }
@@ -262,14 +280,50 @@ function keyedInput(runtime: GateRuntime, tool: string, input: unknown): unknown
   return rest;
 }
 
+/**
+ * A call as this computer's own entry point holds it: the gate's action, with the words that
+ * refuse it here when its shell would change text written for an app command (`changedText`).
+ * They never travel to the home, which decides nothing about them.
+ */
+export type HeldAction = GateAction & { changes?: string };
+
+/** The line a runtime's own shell tool runs, and the shell that reads it; `kind` is Antigravity's. */
+function shellLine(
+  runtime: GateRuntime,
+  tool: string,
+  input: unknown,
+  kind: unknown,
+): { line: string; shell: LineShell } | undefined {
+  const named = (line: string | undefined, shell: LineShell) => line && { line, shell };
+  switch (runtime) {
+    case "claude":
+      // Claude's client on Windows runs Bash in Git Bash and, with none installed, PowerShell.
+      if (tool === "PowerShell") return named(text(input, "command"), "powershell") || undefined;
+      return (tool === "Bash" && named(text(input, "command"), "posix")) || undefined;
+    case "pi":
+      return (tool === "bash" && named(text(input, "command"), "posix")) || undefined;
+    case "antigravity":
+      return (
+        (kind === "execute" &&
+          named(
+            text(input, "command") ?? text(input, "CommandLine"),
+            hostPlatform() === "win32" ? "powershell" : "posix",
+          )) ||
+        undefined
+      );
+  }
+}
+
 export function gateAction(
   runtime: GateRuntime,
   tool: string,
   input: unknown,
   pass: GatePass | undefined,
-  extra: Pick<GateAction, "held" | "runtimeReviews"> = {},
-): GateAction {
+  extra: Pick<GateAction, "held" | "runtimeReviews"> & { kind?: unknown } = {},
+): HeldAction {
   const whole = wholeInput(input);
+  const run = shellLine(runtime, tool, input, extra.kind);
+  const changed = run && changedText(run.line, run.shell);
   return {
     runtime,
     tool,
@@ -280,5 +334,6 @@ export function gateAction(
     ...(whole.length > GATE_INPUT_MAX && whole.length <= GATE_CALL_MAX ? { whole } : {}),
     ...(extra.held ? { held: true } : {}),
     ...(extra.runtimeReviews ? { runtimeReviews: true } : {}),
+    ...(run && changed ? { changes: changedTextRefusal(changed, run.shell) } : {}),
   };
 }

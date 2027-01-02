@@ -16,10 +16,16 @@ import { hostEnv } from "../hostEnv";
 import { killGroup } from "../jobs/jobManager";
 import { windowsBash } from "../pi/windowsBash";
 import { processRoots } from "../placed/processRoots";
+import { windowsJobs } from "../placed/windowsProcesses";
 import { hostPlatform } from "../platform";
 import { asTaskProgram } from "../taskPrograms";
 import { atUtilityQos } from "../utilityQos";
-import { type AnswerProbe, type AnswerTarget, probeLoopback } from "./pageAnswers";
+import {
+  type AnswerProbe,
+  type AnswerTarget,
+  answerProbeOf,
+  type InsideLoopback,
+} from "./pageAnswers";
 
 /**
  * The command that starts a task's page, as its crewmate saved it with
@@ -60,6 +66,8 @@ export type StartOutcome =
 type Running = {
   child: ChildProcess;
   windows: boolean;
+  /** The birth of the Windows job this start's shell leads, when it leads one. */
+  led?: string;
   origin: string;
   outcome: Promise<StartOutcome>;
   /** Ends its wait now, with this outcome, and clears its timers. */
@@ -77,6 +85,12 @@ export type PageStartsOptions = {
   folderOf: (taskId: string) => string | undefined;
   /** Tries a loopback port; the real connection attempt when absent. */
   probe?: AnswerProbe;
+  /** Runs a task's commands in its container (`TaskShell.enter`); none for a task in a working copy, and a throw for a container that is not open. */
+  enterOf?: (taskId: string) => string | undefined;
+  /** The command as its container reads it, where that is not as it was saved. */
+  commandInside?: (taskId: string, command: string) => string;
+  /** The loopback of a task's container, where its page answers. */
+  inside?: (taskId: string) => Promise<InsideLoopback | undefined>;
   /** The system it runs on (tests); absent reads this computer's. */
   platform?: NodeJS.Platform;
 };
@@ -146,16 +160,20 @@ export class PageStarts {
     if (!log) return Promise.resolve({ kind: "failed", exit: null, log: "" });
     const platform = this.options.platform ?? hostPlatform();
     const windows = platform === "win32";
-    const sh = windows ? windowsBash() : "/bin/sh";
-    if (!sh) return Promise.resolve({ kind: "failed", exit: 127, log });
     let child: ChildProcess;
     try {
       mkdirSync(join(log, ".."), { recursive: true, mode: 0o700 });
+      const enter = this.options.enterOf?.(taskId);
+      const sh = windows ? windowsBash() : (enter ?? "/bin/sh");
+      if (!sh) return Promise.resolve({ kind: "failed", exit: 127, log });
       const fd = openSync(log, "a", 0o600);
       // Below the window's priority, first for the system's out-of-memory
       // killer on Linux, in a process group of its own, with the person's
       // environment and the folder the crewmate saved it in.
-      const qos = atUtilityQos(sh, ["-c", start.command]);
+      const inside = enter && this.options.commandInside?.(taskId, start.command);
+      const words = ["-c", inside || start.command];
+      // Windows starts no script by its name, so its Git Bash runs the one that goes inside.
+      const qos = atUtilityQos(sh, windows && enter ? [enter, ...words] : words);
       const command = asTaskProgram(qos.file, qos.args, platform, {
         owner: taskId,
         label: start.command,
@@ -171,14 +189,19 @@ export class PageStarts {
       } finally {
         closeSync(fd);
       }
-    } catch {
+    } catch (error) {
+      writeLog(log, `${error instanceof Error ? error.message : String(error)}\n`);
       return Promise.resolve({ kind: "failed", exit: null, log });
     }
     const release = child.pid ? processRoots.add(child.pid, taskId, true) : () => undefined;
-    const probe = this.options.probe ?? probeLoopback;
+    // On Windows a job ends exactly the programs this start launched, even
+    // after the shell itself exited, without taskkill /T's stale PID tree (#2088).
+    const led = windows && child.pid ? windowsJobs.lead(child.pid) : undefined;
+    const probe = answerProbeOf(this.options, taskId);
     const run: Running = {
       child,
       windows,
+      ...(led === undefined ? {} : { led }),
       origin: start.origin,
       stopped: false,
       answered: false,
@@ -198,8 +221,14 @@ export class PageStarts {
       // A shell that never started (its folder gone) ends the run as an exit does, saying why.
       const ended = (code: number | null, error?: Error) => {
         release();
-        if (this.running.get(taskId) === run) this.running.delete(taskId);
         if (error) writeLog(log, `${error.message}\n`);
+        // On Windows an answered program keeps its record and job until the
+        // host stops it: the shell may exit while the listener it left still
+        // serves, and the job's birth keeps a reused PID out of it. Elsewhere
+        // the record goes on shell exit, so a later stop never signals a
+        // recycled process-group id.
+        if (run.windows && run.answered && !run.stopped) return;
+        if (this.running.get(taskId) === run) this.running.delete(taskId);
         settle(run.stopped ? { kind: "stopped" } : { kind: "failed", exit: code, log });
       };
       child.once("error", (error) => ended(null, error));

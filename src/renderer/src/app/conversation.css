@@ -64,8 +64,8 @@
   gap: var(--space-3);
   margin-block: var(--space-2);
   color: var(--fg-3);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
 }
 .conversation-day::before,
 .conversation-day::after {
@@ -100,7 +100,8 @@
   box-sizing: border-box;
   max-width: 82%;
   padding: 3px 10px;
-  border-radius: 11px 11px 4px 11px;
+  border-radius: calc(11px * var(--corners, 1)) calc(11px * var(--corners, 1))
+    calc(4px * var(--corners, 1)) calc(11px * var(--corners, 1));
   background: color-mix(in srgb, var(--fg-1) 8%, transparent);
   color: var(--fg-1);
   font-size: var(--text-sm);
@@ -185,8 +186,8 @@
 .conversation-crew {
   flex: none;
   color: var(--fg-3);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
   line-height: calc(var(--text-base) * var(--leading-body));
 }
 
@@ -199,7 +200,8 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
-.conversation-words[data-state="working"] {
+.conversation-words[data-state="working"],
+.conversation-words[data-state="sending"] {
   color: var(--fg-3);
 }
 .conversation-words[data-state="problem"] {
@@ -256,8 +258,8 @@
 .conversation-section {
   margin: 0 0 var(--space-3);
   color: var(--fg-3);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
   font-weight: 400;
 }
 

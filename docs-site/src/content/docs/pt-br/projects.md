@@ -69,6 +69,20 @@ Seu login fica no computador onde seu imediato mora.
 Se um login parar de funcionar, um cartão pede que você faça login de novo.
 O trabalho que precisa dele espera até você fazer isso.
 
+### Uma organização que bloqueia o Infinitary {#an-organization-that-blocks-infinitary}
+
+Uma organização do GitHub pode limitar quais apps abrem seus projetos privados, e o GitHub os esconde do Infinitary até a organização aprová-lo.
+Quando o GitHub informa o nome da organização, **Adicionar projeto** e seu imediato também informam, e uma tarefa que não pode iniciar espera em um cartão que mostra esse nome.
+Há duas formas de seguir:
+
+- Um dos proprietários da organização aprova o Infinitary na página dele no GitHub, para a qual o cartão tem um link.
+  Um membro pode pedir isso a eles na mesma página.
+- Você escolhe **Usar o GitHub CLI** em **Ajustes → Integrações**, no computador em que a tarefa roda.
+  O Infinitary só pede o login ao GitHub CLI depois que você escolhe isso.
+
+Se a organização exigir o login único dela, o cartão tem um link para essa página no GitHub.
+A tarefa inicia sozinha quando o GitHub abrir o projeto.
+
 ### Várias contas em um host de código {#several-accounts-on-one-host}
 
 Você pode fazer login no GitHub, no GitLab, no GitHub Enterprise ou no Bitbucket com mais de uma conta, e cada projeto usa exatamente uma delas para tudo: clonar, fazer push, as solicitações de pull dele e o nome que os commits dele levam.
@@ -152,6 +166,52 @@ Sua tripulação nunca trabalha direto na pasta do seu projeto.
 Cada tripulante trabalha na própria cópia de trabalho do seu projeto, no próprio branch.
 Seus arquivos ficam como estão até você mesclar uma mudança.
 
+Na página do projeto em **Ajustes → Projetos**, **Roda dentro de** escolhe onde sua tripulação roda os comandos: **Cópia de trabalho**, que é o padrão, ou um contêiner local com **Docker**, **Podman** ou **Apple container**.
+Em um contêiner, os comandos alcançam a rede e a cópia e as pastas da própria tarefa, não os outros arquivos do seu computador.
+Instale o app de contêineres por conta própria e deixe-o aberto em cada computador que roda as tarefas do projeto, ou essas tarefas não começam.
+O Antigravity roda os comandos no próprio computador, então não assume tarefas em um projeto assim.
+Em um Mac com Apple Silicon, a lista também oferece uma máquina virtual com Linux ou macOS no **Tart**, que você mesmo instala. A de macOS já vem com o Xcode.
+A primeira máquina virtual de cada computador baixa seu sistema, muitas vezes com dezenas de gigabytes, e o macOS permite no máximo duas máquinas virtuais com macOS ao mesmo tempo em um Mac.
+Em um PC com Windows, o **WSL** e o **Hyper-V** dão a cada tarefa um Linux próprio, com a cópia da tarefa dentro dele.
+Se o Windows ainda não ativou um deles, ou ainda não deixa sua conta usar o Hyper-V, a tarefa não começa e informa o comando a executar no PowerShell.
+O Claude também não assume tarefas ali, porque as ferramentas dele trabalham com os arquivos do computador.
+Uma tarefa já iniciada fica onde está quando você muda isso.
+
+### Sandboxes na nuvem {#cloud-sandboxes}
+
+Um sandbox na nuvem roda os comandos da sua tripulação nos computadores de um provedor, pela sua própria conta lá.
+Conecte E2B, boat.dev ou Agent37 uma vez em **Ajustes → Integrações**, e qualquer projeto seu pode usá-lo (veja [como conectar um](/pt-br/integrations/#cloud-sandboxes)).
+
+Para mandar para lá todas as tarefas novas de um projeto, escolha **Sandbox na nuvem** em **Roda em**, na página do projeto em **Ajustes → Projetos**.
+Para mandar uma só tarefa, diga ao seu imediato antes que ela comece, por exemplo: "rode a correção da documentação em um sandbox na nuvem".
+Quando você aprova um plano, o menu ao lado do botão também oferece isso, em **Computador**.
+
+Para enviar um tipo de trabalho para lá, dê ao seu imediato uma diretriz permanente, como “o trabalho de documentação roda em um sandbox na nuvem”.
+Quando **Roda em** de um projeto está em **Automático**, uma tarefa assim começa em um sandbox se o modelo que lê suas diretrizes concluir que um sandbox consegue fazê-la, e em um computador nos outros casos.
+Um computador ocupado, sozinho, nunca envia uma tarefa para lá.
+
+Quando você escolhe **Sandbox na nuvem** para um projeto, o Infinitary diz para quais provedores o código dele iria, e eles cobram da sua conta lá enquanto um sandbox roda.
+Ele não envia nada para lá antes de você apertar **Permitir**, e um provedor conectado depois pede o próprio sim.
+Quando uma só tarefa é a primeira a ir, quem pergunta é um cartão.
+Ele diz qual é o limite mensal e para quantas tarefas ele dá, mais ou menos.
+**Permitir** também vale para as próximas tarefas do projeto, e **Rodar em um computador** inicia a tarefa em um computador.
+Uma tarefa nova vai para o primeiro desses provedores, na sua ordem, cuja chave funciona e cujo limite mensal tem folga.
+Uma tarefa que nenhum provedor pode receber espera, por exemplo enquanto o limite mensal foi atingido ou o provedor está pausado, e nunca roda em um computador no lugar disso.
+Isso vale para uma tarefa que você ou o projeto dela enviou para lá.
+Uma tarefa que uma diretriz permanente envia para lá começa em um computador no lugar disso, também enquanto o projeto dela ainda precisa do seu **Permitir**.
+O cartão que pede isso cita a diretriz, e **Rodar em um computador** também faz com que ele pare de perguntar sobre esse projeto até outra diretriz enviar trabalho para lá.
+Os detalhes dela dizem por que ela espera e, depois, qual provedor a roda e quanto ela custou até agora.
+Na animação da tripulação, agrupada por computador, os tripulantes de cada provedor orbitam juntos sob o nome dele, e o resumo de um tripulante diz quando o sandbox dele está parado.
+Uma tarefa já iniciada fica com o provedor dela até você tirá-la de lá.
+Para isso, aperte **Mover para um computador** no registro dela ou diga ao seu imediato.
+Os arquivos e commits dela vão para o computador onde seu imediato mora, o sandbox é excluído depois que eles chegam, e a mesma conversa continua lá.
+Quando um tripulante diz que falta no sandbox algo de que o trabalho precisa, como o Xcode, um cartão pergunta se a tarefa deve ser movida.
+Uma tarefa que uma diretriz permanente enviou para lá é movida sozinha.
+
+A chave de API fica em [Segredos](/pt-br/secrets/), no computador onde seu imediato mora, então é esse computador que roda essas tarefas.
+Ele pode ser um Mac, um computador com Linux ou um computador com Windows.
+Os modelos do Antigravity não podem trabalhar lá e, a partir de um computador com Windows, os do Claude ainda também não podem.
+
 ## Focar em um projeto {#focus-on-one-project}
 
 Com dois projetos ou mais, a barra do topo mostra uma pílula de projeto.
@@ -195,12 +255,14 @@ Deixe vazio para usar o branch padrão do projeto.
 Um nome que não é um branch onde o projeto vive é recusado, e o trabalho não começa de outro branch.
 Uma pull request que você aponta para outro branch continua apontada para lá.
 Quando você nomeia um branch para um único trabalho, essa tarefa começa dele e a alteração dela vai para ele.
+Um plano que você aprova pode nomear um para cada parte: o cartão do plano o mostra abaixo dessa parte, e aprovar o plano cria um branch que o plano diz ser novo.
 Essa alteração abre a própria pull request e é mesclada sozinha quando você a aprova, mesmo quando o projeto mescla em lotes.
-Os detalhes da tarefa e o cartão de mesclagem dela nomeiam esse branch.
+Os detalhes da tarefa nomeiam esse branch, e todo cartão de mesclagem nomeia o branch para onde vai a alteração.
 **Para onde vão as alterações** oferece:
 
 - **solicitações de pull**: cada mudança é oferecida como uma solicitação de pull no GitHub, no GitLab ou no Bitbucket.
 - **solicitações de pull em lote**: suas mudanças aprovadas são combinadas em uma única solicitação de pull em lote, com um commit para cada mudança, e mescladas assim que as verificações dela passam.
+  No GitHub, uma solicitação de pull aberta que sua tripulação revisou entra no lote quando você a aprova, com os próprios commits inalterados, se as regras do projeto permitirem commits de mesclagem.
 - **mesclagem local**: a mudança é mesclada no projeto no computador onde seu imediato mora, sem solicitação de pull.
 
 Um projeto que fica só no computador onde seu imediato mora oferece apenas **mesclagem local**.
@@ -208,6 +270,7 @@ Um projeto que fica só no computador onde seu imediato mora oferece apenas **me
 Quando uma mudança está pronta, o tripulante dela traz um cartão de mesclagem.
 O botão do cartão diz o que ele faz, como **Mesclar a solicitação de pull**, **Mesclar o branch** ou **Mesclar no próximo lote**.
 Se as verificações ainda estiverem em execução, o botão diz **Mesclar quando as verificações passarem**, e o Infinitary mescla assim que elas passarem.
+No GitHub, para uma solicitação de pull contam as execuções de workflow que ela iniciou e as que um push para o próprio branch dela iniciou; uma execução iniciada à mão ou por agendamento não segura a mesclagem dela nem a libera.
 
 Em um projeto com solicitações de pull em lote, o painel **Lotes** deixa você conduzir os lotes à mão, e seu imediato faz o mesmo quando você pede.
 **Começar agora** começa o lote em espera antes de acabar a espera entre lotes.
@@ -217,11 +280,13 @@ Esses botões funcionam do mesmo jeito na janela do Infinitary em outro computad
 As verificações dele ainda em andamento onde o projeto fica são canceladas, exceto no Bitbucket Data Center, cujas verificações outro serviço executa.
 **Tentar de novo** aparece em destaque em um lote retido quando uma configuração bloqueia a mesclagem, nenhum reparo está trabalhando nele ou nada está movendo ele (o reparo parou, nenhuma verificação está rodando e nenhuma correção está a caminho), combinando o lote novamente e rodando todas as verificações outra vez.
 Quando nada está movendo um lote retido, seu imediato fica sabendo uma vez e o faz andar: cutuca o reparo, tenta o lote de novo ou diz a você o que o impede.
+Quando uma correção aprovada para no caminho para um lote retido, porque a combinação falhou ou nada se moveu por cinco minutos, seu imediato e o reparo ficam sabendo uma vez, com o motivo.
 Um lote espera as verificações que a própria solicitação de pull dele executa, mesmo quando o branch de cada mudança não executou nenhuma.
 Quando um lote espera duas horas sem nenhuma verificação começar, seu imediato fica sabendo uma vez e oferece uma saída, como desligar **Exigir verificações nas solicitações de pull** em um projeto cujas solicitações de pull não executam verificações.
 Quando as verificações de um lote são aprovadas, o painel **Lotes** diz **mesclando** em vez de **verificando**.
 Se a mesclagem falhar onde o projeto fica, como durante uma queda lá, o Infinitary tenta de novo a cada olhada, e os detalhes do lote dizem quantas tentativas falharam e a última resposta que recebeu.
 Quando um lote cujas verificações foram aprovadas ainda não foi mesclado meia hora depois, seu imediato fica sabendo uma vez e diz a saída que serve, como esperar, parar o lote e começá-lo de novo, ou mesclá-lo você mesmo onde o projeto fica.
+Se a solicitação de pull de um lote for mesclada onde o projeto fica, à mão ou por uma fila de mesclagem, enquanto o Infinitary combina uma versão mais nova, as alterações que ela levava ficam registradas como mescladas e as demais voltam para a fila com suas aprovações; quando o Infinitary não conhece a versão mesclada, o lote fica retido, e **Tentar de novo** devolve as alterações à fila para uma nova solicitação de pull.
 Enquanto um reparo está trabalhando ou uma correção aguarda sua aprovação, o painel **Lotes** mostra apenas o estado (com **Revisar a correção** ou **Abrir cartão** quando um cartão espera por você), e as ações manuais ficam em **Configurações → Projetos** em **Intervir você mesmo**.
 O painel diz o que está acontecendo, como **em reparo há 14 min** ou **precisa de você há 14 min**, quem tem o próximo passo e a última linha do relatório do reparo, e mostra sua barra de verificações só enquanto verificações estão rodando.
 Abaixo das mudanças em espera, uma linha conta quantas se encaixam no próximo lote, estão sendo reconstruídas, aguardam um reparo, aguardam outra mudança sobre a qual foram construídas (nomeada pela chave dela) ou ainda não foram verificadas, e nomeia a correção de um lote retido que espera ali, então os números somam as mudanças em espera.
@@ -229,7 +294,8 @@ Essa linha também diz quantas estão em conflito com outra mudança ou com o br
 O resultado de cada mudança aparece assim que o próprio teste dela termina e permanece até o teste seguinte terminar.
 Os números permanecem depois de um reinício e depois que um lote é mesclado: a linha então termina com há quanto tempo a verificação rodou, como **verificado há 8 min**, até uma nova substituí-la.
 Enquanto as verificações de um lote retido rodam de novo com a correção dele, essa linha conta as mudanças em espera contra a versão dessa execução, marcada **na execução antecipada**, e não pede a nenhuma mudança que se reconstrua até essa execução virar a versão do lote; sem essa execução, diz quantas aguardam o reparo do lote.
-Seu cartão de detalhes, pelo botão do cabeçalho do painel ou pela linha de um lote, que o abre nesse lote, lista cada verificação que falhou, a correção e as mudanças do lote, e como cada mudança em espera se encaixa no próximo lote, inclusive quando verificada contra o instantâneo de um lote retido sem misturar o trabalho em espera no reparo dele.
+Seu cartão de detalhes, pelo botão do cabeçalho do painel ou pela linha de um lote, que o abre nesse lote, diz qual verificação falhou primeiro e quantas mais depois, quem está corrigindo e com qual correção, e como cada mudança em espera se encaixa no próximo lote, inclusive quando verificada contra o instantâneo de um lote retido sem misturar o trabalho em espera no reparo dele.
+**Verificações** e **Alterações** ficam recolhidas abaixo com sua contagem, e as listas mais longas mostram cinco linhas até você pedir o resto.
 
 Quando as verificações do seu projeto reescrevem os arquivos gerados dele em um lote (os arquivos que o `.gitattributes` dele marca como `linguist-generated`), uma mudança que entra em conflito com o lote só nesses arquivos entra mesmo assim.
 Esses arquivos mantêm a cópia do lote, o lote os reescreve, e a descrição da solicitação de pull em lote cita esses arquivos.
@@ -238,11 +304,14 @@ Esses arquivos mantêm a cópia do lote, o lote os reescreve, e a descrição da
 Essa opção vem ativada em novos projetos.
 Ao receber uma proposta de mesclagem, o modelo compara o cartão e a lista de arquivos alterados com suas diretrizes permanentes, sem ler o diff.
 Ele também lê o desenho de risco do cartão, então uma diretriz pode citar as avaliações dele, como “mescle sem perguntar uma mudança avaliada como baixa em tudo” ou “me pergunte antes sobre qualquer mudança avaliada como alta em Desfazer”; uma avaliação que o tripulante deixou de fora nunca conta como baixa.
-Se uma diretriz permitir a mudança, o aplicativo mescla a versão proposta e informa qual diretriz seguiu.
-Se você pediu para decidir, o cartão espera seu clique.
+Primeiro ele lê o que cada diretriz diz por si mesma sobre mesclar, então uma diretriz sobre como o trabalho é feito, como a ordem das suas capturas de tela, não aprova nenhuma mesclagem.
+Uma diretriz que permite mesclar mudanças apenas em um branch que ela nomeia, como staging, não aprova nenhuma mesclagem em outro branch, nem nesse branch, a menos que ele seja main, master, trunk ou develop.
+Se uma diretriz que permite mesclar mudanças sem você abranger esta mudança, o aplicativo mescla a versão proposta e informa qual diretriz seguiu.
+Se as suas diretrizes disserem para perguntar, ou proibirem o aplicativo de mesclar esta mudança, a mesclagem espera seu clique.
+Uma diretriz que proíbe algumas mesclagens, como “nunca mescle você mesmo as mudanças de cobrança”, também as segura em um projeto que mescla sozinho, e ali uma mudança também espera por você quando o modelo de decisão não consegue saber se essa diretriz a abrange.
 Quando um reparo muda um trabalho que você já aprovou, como a correção de um lote parado refeita sobre um trabalho mais novo, o novo cartão de mesclagem é comparado às suas diretrizes da mesma forma, então uma correção que elas abrangem é mesclada sem o seu clique.
 Se nenhuma diretriz decidir, vale a configuração do projeto.
-Seu imediato também pode definir que uma tarefa seja mesclada sozinha ao começar, quando uma das suas diretrizes cita esse tipo de trabalho, como a correção de um lote parado; o cartão de mesclagem dela ainda espera o seu clique quando essa diretriz diz para perguntar sobre a mudança, as avaliações de risco dela não atendem essa diretriz ou o modelo de decisão não tem uma leitura clara dessa diretriz; depois que o cartão aparece, uma mudança posterior nessa diretriz não interrompe a mesclagem.
+Seu imediato também pode definir que uma tarefa seja mesclada sozinha ao começar, quando uma das suas diretrizes cita esse tipo de trabalho, como a correção de um lote parado; o cartão de mesclagem dela ainda espera o seu clique quando essa diretriz não diz que mudanças podem ser mescladas sem você ou diz para perguntar sobre a mudança, as avaliações de risco dela não atendem essa diretriz, o modelo de decisão não tem uma leitura clara dessa diretriz ou outra diretriz proíbe a mesclagem; depois que o cartão aparece, uma mudança posterior nessa diretriz não interrompe a mesclagem, mas uma nova diretriz que a proíba interrompe.
 Se você adicionar ou mudar uma diretriz enquanto uma mesclagem aprovada por uma delas ainda espera, o modelo lê de novo essa mesma versão: a mesclagem segue se uma diretriz ainda a permitir e, se não, espera por você, e a tarefa diz qual diretriz mudou.
 Desligue-o, e o trabalho que passa nas verificações pode ser mesclado sem perguntar a você.
 
@@ -253,6 +322,7 @@ O que falha ou precisa de você continua chegando como cartão, assim como uma n
 
 **Mesclagens precisam de revisão** liga sozinho quando as regras do projeto, ou a primeira solicitação de pull dele, mostram que uma mesclagem espera a revisão de uma pessoa, e você também pode ligar ou desligar.
 Enquanto está ligado, cada solicitação de pull abre como rascunho, e **Enviar para revisão** no cartão dela a marca como pronta para revisão.
+A mesclagem então espera até o Infinitary ler uma aprovação, mesmo quando o host do projeto não exige nenhuma, a menos que você clique em **Mesclar sem aprovação**.
 Se o serviço do projeto recusa rascunhos, a solicitação de pull não abre até você desligar esta opção.
 
 Mesmo com esta opção desativada, você pode enviar um rascunho existente da tarefa para revisão sem aprovar a mesclagem.

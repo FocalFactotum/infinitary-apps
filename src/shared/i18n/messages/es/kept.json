@@ -1,7 +1,9 @@
 {
+  "keptAllowance": "Todavía no se puede fusionar: la tarea espera la asignación de tu plan. Tu fusión queda pendiente y se hace cuando vuelva la asignación.",
   "keptChecks": "Tu fusión espera: no se superaron todas las comprobaciones. Tu aprobación se mantiene. Si una corrección cambia el trabajo, su tripulante te vuelve a preguntar, salvo que la tarea fusione por su cuenta o la cubra una de tus directrices permanentes; si no, la fusión se hace cuando se superen sus comprobaciones.",
   "keptChecksFailed": "Tu fusión espera una corrección: sus comprobaciones fallaron. Una corrección trae una versión nueva con comprobaciones nuevas: si cambió el trabajo, su tripulante te vuelve a preguntar en una tarjeta nueva, salvo que la tarea fusione por su cuenta o la cubra una de tus directrices permanentes; si no, tu fusión se hace cuando se superen.",
   "keptConflict": "Todavía no se puede fusionar: choca con trabajo más reciente del proyecto. Tu fusión queda pendiente y se hace cuando su tripulante lo haya puesto al día y se superen sus comprobaciones.",
+  "keptContinuation": "Todavía no se puede fusionar: la tarea espera su continuación programada. Tu fusión queda pendiente y se hace cuando la tarea continúe.",
   "keptDecisionQuestion": "Todavía no se puede fusionar: la pregunta «{title}» espera tu respuesta. Tu fusión queda pendiente y se hace cuando respondas.",
   "keptDecisionWait": "Todavía no se puede fusionar: su tripulante espera tu respuesta. Tu fusión queda pendiente y se hace cuando respondas.",
   "keptDraft": "Todavía no se puede fusionar: su solicitud de incorporación de cambios es un borrador. Tu fusión queda pendiente y se hace cuando esté lista para revisión.",
@@ -53,6 +55,8 @@
   "keptReview": "Esperando revisión: la fusión espera a que {who} la apruebe. Tu fusión queda pendiente y se hace cuando la aprueben.",
   "keptReviewChanges": "Cambios solicitados: {who} pidió cambios y la fusión espera su revisión. Tu fusión queda pendiente y se hace cuando la aprueben.",
   "keptReviewChangesUnnamed": "Cambios solicitados: un revisor pidió cambios y la fusión espera su revisión. Tu fusión queda pendiente y se hace cuando se apruebe.",
+  "keptReviewProject": "Esperando revisión: las fusiones de este proyecto necesitan revisión y esta aún no la aprobó nadie. Tu fusión queda pendiente y se hace cuando alguien la apruebe.",
+  "keptReviewProjectUnread": "Esperando revisión: las fusiones de este proyecto necesitan revisión y {place} no indicó quién aprobó esta. Tu fusión queda pendiente y se hace cuando la app lea una aprobación.",
   "keptReviewUnnamed": "Esperando revisión: {place} retiene la fusión por una aprobación obligatoria. Tu fusión queda pendiente y se hace cuando se apruebe.",
   "keptSignIn": "Todavía no se puede fusionar: hace falta el inicio de sesión de la app en {place}. Tu fusión queda pendiente y se hace cuando vuelvas a iniciar sesión.",
   "keptUnclear": "Todavía no se puede fusionar: {place} no dio una respuesta clara. Tu fusión queda pendiente y la app lo vuelve a intentar en breve."

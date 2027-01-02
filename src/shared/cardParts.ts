@@ -38,16 +38,25 @@ const QUESTION_ROLES = new Set(["group", "radiogroup"]);
 
 /**
  * The host's own fragments: a settle card's (`SettleFacts.strip`,
- * `SettleFacts.followupNotice`), a plan card's Critique line (`critiqueLine`)
- * and a Review finding card's Advice line and block (`reviewAdviceDraw.ts`).
+ * `SettleFacts.followupNotice`), a plan card's Critique block (`planCritiqueDraw.ts`)
+ * and a Review finding card's Advice block (`reviewAdviceDraw.ts`), with the Critique or Advice
+ * line a kept card may still carry.
  */
 const HOST_FRAGMENTS = [
   "data-facts",
   "data-followups",
   "data-inf-plan-critique",
+  "data-inf-plan-critique-block",
   "data-inf-review-advice",
   "data-inf-review-advice-block",
 ];
+
+/**
+ * On the element a place's own question stands in (`src/core/orchestrator/placeQuestion.ts`). It is
+ * one part whatever it says, and its key names only its ask: a note is kept with its part's key, and
+ * the place's words are kept once, in the ask (docs/task-retention.md, "Words from outside").
+ */
+export const PLACE_QUESTION = "data-inf-place-question";
 
 const PICTURE_PREFIX = `${APP_FRAME_SCHEME}://${CARD_PICTURE_HOST}/`;
 const MEDIA_PREFIX = `${APP_FRAME_SCHEME}://${CARD_MEDIA_HOST}/`;
@@ -58,7 +67,7 @@ type Element = DomNode & { attribs?: Record<string, string>; startIndex?: number
 export type CardPart = { start: number; key: string };
 
 function isPart(node: Element, name: string): boolean {
-  if (PART_TAGS.has(name)) return true;
+  if (PART_TAGS.has(name) || node.attribs?.[PLACE_QUESTION] !== undefined) return true;
   const role = node.attribs?.role?.trim().toLowerCase();
   return role !== undefined && QUESTION_ROLES.has(role);
 }
@@ -81,6 +90,8 @@ function keyOf(node: Element, media?: ReadonlyMap<string, string>, includeScript
   const name = node.name?.toLowerCase() ?? "";
   if (HOST_FRAGMENTS.some((attribute) => node.attribs?.[attribute] !== undefined)) return "";
   if (!includeScripts && NON_COPY.has(name)) return "";
+  const question = node.attribs?.[PLACE_QUESTION];
+  if (question !== undefined) return `${PLACE_QUESTION}="${question}"`;
   const attributes = Object.entries(node.attribs ?? {})
     .map(
       ([key, value]) =>
@@ -217,7 +228,9 @@ function readParts(
   const words = (node: Element): string =>
     node.type === ElementType.Text
       ? (node.data ?? "")
-      : NON_COPY.has(node.name ?? "") || isHostFragment(node)
+      : NON_COPY.has(node.name ?? "") ||
+          isHostFragment(node) ||
+          node.attribs?.[PLACE_QUESTION] !== undefined
         ? ""
         : (node.children ?? []).map((child) => words(child as Element)).join(" ");
   const walk = (nodes: Element[], ownerId?: string): void => {

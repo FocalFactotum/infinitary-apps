@@ -10,10 +10,8 @@ import "./supportedChoices.css";
  */
 
 export const CHOICE_LABEL_STYLE = {
-  fontSize: "var(--text-xs)",
+  fontSize: "var(--text-sm)",
   fontWeight: 500,
-  letterSpacing: "var(--tracking-label)",
-  textTransform: "uppercase",
   color: "var(--fg-3)",
 } as const;
 
@@ -78,7 +76,7 @@ export function ChoiceRow({
               width: 10,
               height: 10,
               borderRadius: "50%",
-              border: `1px solid ${checked ? "var(--accent)" : "var(--line-2)"}`,
+              border: `1px solid ${checked ? "var(--accent)" : "var(--field-line, var(--line-2))"}`,
               background: checked ? "var(--accent)" : "transparent",
             }}
           />
@@ -96,8 +94,8 @@ export function ChoiceRow({
       <div
         role="status"
         style={{
-          fontFamily: "var(--font-mono)",
-          fontSize: "var(--text-xs)",
+          fontFamily: "var(--font-ui)",
+          fontSize: "var(--text-sm)",
           color: "var(--fg-2)",
           // The ring's 12 px, borders included, and the 10 px gap after it, so the line starts under the choice's name.
           paddingInlineStart: 22,
@@ -109,7 +107,7 @@ export function ChoiceRow({
   );
 }
 
-/** A provider's part of the list: a hairline, its name, its state in mono, any key menu, then its rows. */
+/** A provider's part of the list: a hairline, its name, its state, any key menu, then its rows. */
 export function ChoiceProvider({
   name,
   state,
@@ -154,7 +152,7 @@ export function ChoiceProvider({
         <span
           style={{
             ...CHOICE_NOTE_STYLE,
-            fontFamily: "var(--font-mono)",
+            fontFamily: "var(--font-ui)",
             color:
               tone === "ok" ? "var(--ok)" : tone === "danger" ? "var(--danger)" : "var(--fg-3)",
             flex: 1,

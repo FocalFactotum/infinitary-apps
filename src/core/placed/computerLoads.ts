@@ -10,8 +10,14 @@ import {
   loadRunsKey,
   loadSnapshotSchema,
   NORMAL_PRIORITY,
+  runsNoCommand,
 } from "@shared/load";
-import { RESOURCE_MAX_AGE_MS, RESOURCE_READ_TIMEOUT_MS } from "@shared/resources";
+import { RUNS_ON_THIS_MAC } from "@shared/repos";
+import {
+  RESOURCE_MAX_AGE_MS,
+  RESOURCE_READ_TIMEOUT_MS,
+  RESOURCE_REFRESH_MS,
+} from "@shared/resources";
 import { type StepRunner, unstepped } from "../freeze/passSteps";
 import type { BoundJob } from "../orchestrator/jobWakes";
 import type { TaskRecord } from "../storage/taskRecords";
@@ -19,6 +25,10 @@ import type { TaskService } from "../tasks/taskService";
 import type { LoadLine } from "./loadLine";
 import { lineLevel } from "./loadOrder";
 import type { WorkDevices } from "./workDevices";
+
+/** The tasks whose own commands a line holds (`runsNoCommand`). */
+const commandTasks = (runs: readonly LoadRun[]): string[] =>
+  runs.filter((run) => !runsNoCommand(run)).map((run) => run.taskId);
 
 /** The home's receiver of declared-run facts; it owns no queue on a second computer. */
 export class ComputerLoads {
@@ -139,7 +149,7 @@ export class ComputerLoads {
     const reading = this.readNow(computerId);
     this.projection?.set(computerId, {
       reading,
-      tasks: new Set(reading?.status === "fresh" ? reading.runs.map((run) => run.taskId) : []),
+      tasks: new Set(reading?.status === "fresh" ? commandTasks(reading.runs) : []),
     });
     return reading;
   }
@@ -219,7 +229,7 @@ export class ComputerLoads {
     if (reading?.status !== "fresh") return undefined;
     let oldest: (LoadRun & { ageMs: number }) | undefined;
     for (const run of reading.runs) {
-      if (run.taskId !== taskId || run.ageMs === undefined) continue;
+      if (run.taskId !== taskId || run.ageMs === undefined || runsNoCommand(run)) continue;
       if (!oldest || run.ageMs > oldest.ageMs) oldest = { ...run, ageMs: run.ageMs };
     }
     return oldest;
@@ -233,7 +243,7 @@ export class ComputerLoads {
     }
     const reading = this.read(computerId);
     if (this.projection) return this.projection.get(computerId)?.tasks.has(taskId) ?? false;
-    return reading?.status === "fresh" && reading.runs.some((run) => run.taskId === taskId);
+    return reading?.status === "fresh" && commandTasks(reading.runs).includes(taskId);
   }
 
   /**
@@ -241,9 +251,10 @@ export class ComputerLoads {
    * that has had no order since it was last heard from, whose last answer
    * lists a run or carried ended runs, or whose move's order still waits for
    * its answer (`confirm`), or ended runs on this computer's line the home
-   * has not kept. At rest a line gets no other order, or on a Mac one a
-   * minute (`ComputerResourceFeed.readAtRest`), so without the rounds a run
-   * waiting there is admitted late or never, its reading goes stale, and an
+   * has not kept. At rest a line gets no other order, but one a minute
+   * on a Mac (`ComputerResourceFeed.readAtRest`) and one every few seconds
+   * while a window shows a plan to approve (`askNow`), neither of which can
+   * be counted on, so without the rounds a run waiting there is admitted late or never, its reading goes stale, and an
    * ended run is not kept or keeps being sent. The home builds this reader
    * before the feed and contact listeners run in the order they subscribed,
    * so a contact counts here by the time the feed hears it.
@@ -268,13 +279,33 @@ export class ComputerLoads {
     return snapshot?.runs.filter((run) => run.state === "waiting").length ?? 0;
   }
 
+  /** How many runs wait now in the line of a computer, its device id or this-mac, from a fresh reading only; undefined while that is unknown. */
+  waitingNow(computerId: string): number | undefined {
+    const reading = this.read(computerId === RUNS_ON_THIS_MAC ? null : computerId);
+    return reading?.status === "fresh"
+      ? reading.runs.filter((run) => run.state === "waiting").length
+      : undefined;
+  }
+
+  /**
+   * Asks that line again behind the caller, for the next `waitingNow`, unless
+   * it was read within the feed's own round; this computer's own is always current.
+   */
+  askNow(computerId: string): void {
+    if (computerId === RUNS_ON_THIS_MAC) return;
+    const held = this.held.get(computerId);
+    if (held?.known && this.now() - held.at < RESOURCE_REFRESH_MS) return;
+    void this.refresh(computerId);
+  }
+
   supports(computerId: string): boolean {
     return this.options.work.takesCurrentWork(computerId);
   }
 
   /**
-   * Called by the resource feed's two-second rounds and, for a Mac at rest,
-   * its once-a-minute reading, never by a sampling loop of its own.
+   * Called by the resource feed's two-second rounds, for a Mac at rest its
+   * once-a-minute reading, and while a window shows a plan to approve that
+   * card's reads (`askNow`), never by a sampling loop of its own.
    * Resolves true once this order's reply is kept.
    */
   async refresh(computerId: string | null, now = false): Promise<boolean> {

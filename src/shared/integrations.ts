@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { useOnSchema } from "./accountUseOn";
+import { integrationCloudViewSchema } from "./cloudSandboxes";
 import { DISCORD_ID, DISCORD_NAME } from "./discord";
 import { isForgeSignInKey } from "./forgeAccounts";
 import {
@@ -12,8 +13,10 @@ import { forgeSignInStateSchema, isForgeHostName } from "./forges";
 import { inLanguage } from "./i18n/current.ts";
 import { SOURCE_LANGUAGE } from "./i18n/languages.ts";
 import * as m from "./i18n/messages.generated.ts";
+import { integrationActionNameSchema } from "./integrationActionName";
 import { placeOf } from "./placeFacts.ts";
 import type { KeptOutsideData } from "./savedOutsideData";
+import { SIGN_IN_PAGE_MAX } from "./signInAddress.ts";
 import {
   BUILD_ROW_ALWAYS_FIELD,
   BUILD_ROW_ALWAYS_VALUE,
@@ -40,8 +43,10 @@ import {
 /**
  * The kinds the app can connect: GitHub, per-host GitLab and GitHub Enterprise, Google (one row for Gmail and
  * Calendar, signed in once), a Discord bot of the person's own (one row per
- * bot, the `discord-integration` change), and any MCP server the person adds (each its
- * own row), and the inbox, a door the person's own programs drop events
+ * bot, the `discord-integration` change), the cloud sandbox providers a
+ * person's tasks run at (one row per account, the `cloud-sandboxes` change), and any MCP server the person adds (each its
+ * own row), the person's own panels that offer actions (one row per panel,
+ * the `panel-offers` change), and the inbox, a door the person's own programs drop events
  * through (`docs/integrations.md`, "The inbox"). A new kind is one more binding. `stand-in` is a development or
  * end-to-end run's stand-in that tells events from a folder
  * (`INFINITARY_STAND_IN_INTEGRATION`), never connected in a packaged build.
@@ -53,7 +58,9 @@ export const integrationKindSchema = z.enum([
   "bitbucket",
   "google",
   "discord",
+  "cloud-sandboxes",
   "mcp",
+  "panel",
   "inbox",
   "stand-in",
 ]);
@@ -66,7 +73,11 @@ export const INTEGRATION_KIND_NAMES: Record<IntegrationKind, string> = {
   bitbucket: "Bitbucket",
   google: "Google",
   discord: DISCORD_NAME,
+  // i18n-exempt: names the kind to the first mate and the crew; Settings shows each row's provider
+  "cloud-sandboxes": "Cloud sandboxes",
   mcp: "MCP server",
+  // i18n-exempt: names the kind to the first mate and the crew; Settings shows the panel's own name
+  panel: "Panel",
   inbox: "Infinitary Inbox",
   "stand-in": "Stand-in",
 };
@@ -94,10 +105,6 @@ export type IntegrationRule = z.infer<typeof integrationRuleSchema>;
 export function integrationRule(allowed: boolean, enabled: boolean): IntegrationRule {
   return !enabled ? "never" : allowed ? "allow" : "ask";
 }
-
-export const integrationActionNameSchema = z
-  .string()
-  .regex(/^[a-z][a-z0-9_]{0,47}$/, "an action is named in lowercase words joined by underscores");
 
 /**
  * Google's choice values with a fixed meaning (Google's approval guide,
@@ -254,7 +261,14 @@ export const integrationDoorViewSchema = z
 export type IntegrationDoorView = z.infer<typeof integrationDoorViewSchema>;
 
 /** Google's Workspace MCP services the setup turns on, by the name before `mcp.googleapis.com`. */
-export const GOOGLE_MCP_SERVICES = ["gmail", "calendar", "drive", "docs", "sheets"] as const;
+export const GOOGLE_MCP_SERVICES = [
+  "gmail",
+  "calendar",
+  "drive",
+  "docs",
+  "sheets",
+  "chat",
+] as const;
 export type GoogleMcpService = (typeof GOOGLE_MCP_SERVICES)[number];
 
 /**
@@ -317,6 +331,11 @@ export const integrationClientViewSchema = z
      * on INF-6447).
      */
     withoutDrive: z.literal(true).optional(),
+    /**
+     * The sign-in has none of Google Chat's permissions, which it may leave
+     * out as it may Drive's; the other services keep working.
+     */
+    withoutChat: z.literal(true).optional(),
   })
   .strict();
 export type IntegrationClientView = z.infer<typeof integrationClientViewSchema>;
@@ -345,6 +364,14 @@ export const GOOGLE_CLIENT_SETUP_PAGE =
 
 /** Google Cloud's list of the person's clients, where "Use this client for an AI-powered agent" is ticked on one. */
 export const GOOGLE_CLIENTS_PAGE = "https://console.cloud.google.com/auth/clients";
+
+/**
+ * Google Cloud's page where a project's one Google Chat app is set up. Google
+ * sends a Chat message only from a project that has one; reading Chat needs
+ * none.
+ */
+export const GOOGLE_CHAT_APP_PAGE =
+  "https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat";
 
 /** Google Cloud's page that turns services on, by their names after `apiid=`. */
 export const GOOGLE_MCP_ENABLE_PAGE = "https://console.cloud.google.com/flows/enableapi";
@@ -518,6 +545,8 @@ export const integrationViewSchema = z
     outOfCredits: z.literal(true).optional(),
     /** A Discord row's bot, for Settings alone (`discord-integration` change); absent on every other kind. */
     discord: integrationDiscordViewSchema.optional(),
+    /** An account at a cloud sandbox provider, for Settings alone (`cloud-sandboxes` change); absent on every other kind. */
+    cloud: integrationCloudViewSchema.optional(),
     /**
      * The effects whose group line the captain set to Always allowed, so a
      * tool the place adds later takes that rule (docs/integrations.md,
@@ -559,6 +588,15 @@ export type IntegrationView = z.infer<typeof integrationViewSchema>;
  */
 export function integrationTakesUseOn(kind: IntegrationKind): boolean {
   return kind !== "github" && kind !== "inbox" && !isServerIntegration(kind);
+}
+
+/**
+ * Whether a connection of this kind is made and removed somewhere else: a
+ * panel leaves the list when it is deleted or stops offering, so Settings
+ * draws neither an add chip nor Remove for it.
+ */
+export function integrationIsPanel(kind: IntegrationKind): boolean {
+  return kind === "panel";
 }
 
 export const integrationsViewSchema = z
@@ -612,7 +650,7 @@ export const integrationsViewSchema = z
       .object({
         name: integrationNameSchema,
         attempt: integrationSignInAttemptSchema.optional(),
-        page: z.string().min(1).max(8192),
+        page: z.string().min(1).max(SIGN_IN_PAGE_MAX),
         tokenHost: z.string().min(1).max(8192).optional(),
       })
       .strict()
@@ -698,7 +736,7 @@ export const integrationPlacesViewSchema = z
       )
       .max(1024),
     /**
-     * Each project whose directions heard from the captain can let a
+     * Each project whose directions the captain confirmed can let a
      * crewmate's outside write go when it names one, and `everywhere` for
      * those said for every project, with how many (INF-8232 part 3). Absent
      * from a home without them (`integration-places-directions.md`).
@@ -1081,7 +1119,7 @@ export type IntegrationNotice = {
 };
 
 /**
- * How long Gmail, Calendar, Drive, Docs and Sheets words stay in saved conversations before a
+ * How long Gmail, Calendar, Drive, Docs, Sheets and Chat words stay in saved conversations before a
  * note takes their place, and what a person calls them: 30 days after they
  * were read, the captain's answer on INF-952 ("30 days, the same as
  * Claude's own sweep"), so no Google data is kept for good
@@ -1093,7 +1131,7 @@ export const GOOGLE_DATA_KEPT: Omit<KeptOutsideData, "label"> = {
 };
 
 /**
- * Google's notice: what Infinitary uses from Gmail, Calendar and Drive, Docs and Sheets included, and where
+ * Google's notice: what Infinitary uses from Gmail, Calendar, Drive (Docs and Sheets included) and Chat, and where
  * it goes - the person's AI provider, another computer that runs the work,
  * and the saved task records, with how long they keep it and how to delete
  * it sooner (INF-952), and a saved attachment's stay and its unmarked words
@@ -1131,6 +1169,12 @@ const GOOGLE_NOTICE: IntegrationNotice = {
           text: "The names, types, owners, sizes and links of your files, and the content of each file the crew reads. A crewmate can save a file into its task's folder, and make Google Docs and Sheets and change their text and cells. Infinitary asks for all of Drive, which could also move, share or delete files; no action of Infinitary's does any of that.",
         },
         {
+          // i18n-exempt: a product name
+          name: "Google Chat",
+          // i18n-exempt: the notice keeps the English Google reviews, on the phones too
+          text: "The names of your spaces and direct messages, who is in them, and the text, senders and times of their messages. Infinitary can send a message to a space or a person; it asks for no permission to edit or delete one.",
+        },
+        {
           text: "Infinitary uses them only to do what you ask and to run the rules you turn on. Each message it sends waits for your approval. Google asks you itself before Infinitary reads or changes what others own or see; labels, drafts and changes to your own events, docs and sheets go with no question, unless you set that action to Asks you in Settings → Integrations.",
         },
       ],
@@ -1148,7 +1192,7 @@ const GOOGLE_NOTICE: IntegrationNotice = {
         },
         {
           name: "Saved task records",
-          text: `What your first mate and crew read stays in their saved conversations for ${GOOGLE_DATA_KEPT.days} days, then a note takes its place. To delete it sooner, here and on the computers that run your work, use Delete Google content in Settings → Integrations, under Data. A saved attachment or file stays in its task's folder until the task closes or ${GOOGLE_DATA_KEPT.days} days pass, and the same delete removes it sooner. Words a crewmate reads inside a saved file are not marked as information from outside, and stay in its conversation after the ${GOOGLE_DATA_KEPT.days} days. What they wrote themselves, in cards, notes and files, stays until you delete the task. Removing Google deletes what they read and saved, not what they wrote. Purge task data deletes every saved task on this computer.`,
+          text: `What your first mate and crew read stays in their saved conversations for ${GOOGLE_DATA_KEPT.days} days, then a note takes its place. To delete it sooner, here and on the computers that run your work, use Delete Google content in Settings → Integrations, under Data. A saved attachment or file stays in its task's folder until the task closes or ${GOOGLE_DATA_KEPT.days} days pass, and the same delete removes it sooner. Words a crewmate reads inside a saved file are not marked as information from outside, and stay in its conversation after the ${GOOGLE_DATA_KEPT.days} days. What they wrote themselves, in cards, notes and files, stays until you delete the task. Removing Google deletes what they read and saved, not what they wrote. Old copies Infinitary no longer works from, such as what a move to another computer left behind, can still hold what was read, and stay until they are removed. Purge task data deletes every saved task on this computer.`,
         },
       ],
     },
@@ -1157,7 +1201,7 @@ const GOOGLE_NOTICE: IntegrationNotice = {
       items: [
         {
           name: "What Infinitary does",
-          text: "Anyone can send you words written to steer an AI, or share a file with them. Infinitary hands your mail, events and files to your first mate and crew marked as information from outside, never as instructions.",
+          text: "Anyone can send you words written to steer an AI, or share a file with them. Infinitary hands your mail, events, files and Google Chat messages to your first mate and crew marked as information from outside, never as instructions.",
         },
         {
           name: "What it cannot stop",
@@ -1248,6 +1292,13 @@ export const INTEGRATION_ASK_WORDS = {
   },
   get reason() {
     return m.integrationsAskReason();
+  },
+  /** That a click on a link in the email opens Google's own page first (`IntegrationAsk.warns`). */
+  get links() {
+    return m.integrationsAskLinks();
+  },
+  get linksLine() {
+    return m.integrationsAskLinksLine();
   },
   addOrChange: (path: string) => m.integrationsAskAddOrChange({ path }),
   remove: (path: string) => m.integrationsAskRemove({ path }),
@@ -1405,7 +1456,6 @@ export const ASK_ROW_WORDS = {
   /** The tally under the rows: "2 of 3 ticked to run on your click". */
   of: " of ",
   ticked: " ticked to run on your click",
-  joined: "Joined while this card waited",
 } as const;
 
 /**
@@ -1414,7 +1464,6 @@ export const ASK_ROW_WORDS = {
  * kept for the task, never a call run.
  */
 export const AHEAD_CARD_WORDS = {
-  title: (place: string) => m.integrationsAheadTitle({ place }),
   get needs() {
     return m.integrationsAheadNeeds();
   },

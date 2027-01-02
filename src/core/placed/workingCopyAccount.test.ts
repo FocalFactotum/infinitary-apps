@@ -105,3 +105,59 @@ describe("a placed start for a project with its own code-host account", () => {
     expect(sent).toEqual([]);
   });
 });
+
+// INF-18976's goal: a project's Runs in "works on the home and every computer that runs work", and
+// "never falls back to a working copy", which an older computer would make without a word.
+describe("a placed start for a task whose commands run in a container", () => {
+  function copies(changes: string[], answer: object, runsIn = "podman") {
+    const sent: unknown[] = [];
+    const placed = new PlacedCopies({
+      tasks: { get: () => ({ repoId: "repo-atlas", runsIn }) },
+      devices: {
+        version: () => ({ changes }),
+        ask: async (_deviceId: string, _channel: string, args: unknown) => {
+          sent.push(args);
+          return answer;
+        },
+        takesCurrentWork: () => true,
+      },
+      paths: {},
+      projectOrigin: () => "https://github.com/octo-work/atlas.git",
+      projectAccount: () => undefined,
+      homeRepo: async () => "/home/atlas",
+      projects: () => ["repo-atlas"],
+      projectName: () => "atlas",
+      deviceName: () => "the other computer",
+      broadcastEvent: () => {},
+      now: () => 1,
+      log: () => {},
+    } as never);
+    return { sent, start: () => placed.prepare("device-1", "t-atlas", "repo-atlas") };
+  }
+  const made = { dir: "/copies/t-atlas", branch: "fm/task-atlas", cloned: false };
+
+  it("names the runtime to a computer that lists the change, and sends an older one nothing", async () => {
+    const current = copies(["project-runs-in"], made);
+    await current.start();
+    expect(current.sent).toEqual([[expect.objectContaining({ runsIn: "podman" })]]);
+    const older = copies([], made);
+    await expect(older.start()).rejects.toThrow(ComputerBehindError);
+    expect(older.sent).toEqual([]);
+  });
+
+  // INF-18980's goal, "Each provider's key is kept in Secrets": no other computer is given one.
+  it("sends no other computer a task that runs in a cloud sandbox", async () => {
+    const { start, sent } = copies(["project-runs-in"], made, "cloud");
+    await expect(start()).rejects.toThrow(/run in a cloud sandbox/);
+    expect(sent).toEqual([]);
+  });
+
+  it("says which runtime the computer lacks, by the computer's name", async () => {
+    const { start } = copies(["project-runs-in"], {
+      refused: "preparation-failed",
+      message: "Podman is not running here.",
+      runtime: { runtime: "podman", state: "stopped" },
+    });
+    await expect(start()).rejects.toThrow(/Podman.*the other computer|the other computer.*Podman/);
+  });
+});

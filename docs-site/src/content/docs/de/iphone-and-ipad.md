@@ -62,8 +62,12 @@ Ab zwei Projekten konzentriert **Filter** rechts in der oberen Leiste das Telefo
 
 - **Übersicht** zeigt deine Karten, eine nach der anderen; wisch zur nächsten.
   Beantworte eine Karte auf dem Telefon, wie du es auf deinem Computer tun würdest.
+  Nach einem Tippen, das eine Karte schließt, wartet **Rückgängig** auch hier 4 Sekunden, und das Verlassen der App sendet deine Auswahl sofort; siehe [Eine Auswahl zurücknehmen](/de/cards-and-decisions/#taking-back-a-choice).
+  **Kritik**, **Beraten** und **Sorgfältig prüfen** haben ihren kleinen Pfeil auch dort: Tipp darauf oder halte die Taste gedrückt, um das Modell zu wählen.
+  Wenn eine Karte dich bittet, dich im Browser einer Aufgabe anzumelden, geht auch das auf dem Telefon; siehe [Auf deinem Telefon oder Tablet](/de/the-crews-browser/#from-your-phone-or-tablet).
 - **Aufgaben** listet deine Aufgaben in denselben Gruppen wie dein Computer auf, etwa **Wartet auf dich**, **Arbeitet** und **Eingereiht**.
   Tipp auf eine Aufgabe, um ihre Karte oder ihr Protokoll zu öffnen, wo du sie starten oder fortsetzen kannst.
+  Oben listet **Deine Anfragen** jede deiner Nachrichten, die Arbeit gestartet hat, die neueste zuerst, mit ihren Aufgaben darunter; tipp auf eine Aufgabe, um ihr Protokoll zu öffnen, oder auf die Fertig-Zeile, um die fertigen zu sehen.
 - **Aktivität** zeigt, was passiert ist, das Neueste unten.
 
 Wenn deine Panels eingeschaltet sind, zeigt ein vierter Tab, **Panels**, sie untereinander.
@@ -92,7 +96,7 @@ Es ist standardmäßig aus und wird nur auf diesem iPhone oder iPad gespeichert.
 - Wische in die andere Richtung, um eine Notiz beiseitezulegen, die einzige andere Schaltfläche der Karte zu drücken oder über den Pfeilen ein Menü zu öffnen, wenn die Karte mehr als eine weitere Schaltfläche oder eine rote Option hat.
 - Ein Wisch allein drückt niemals eine rote Option, eine Option, die auf deinem Computer beantwortet wird, eine Geheimnis-Aktion oder eine Standardoption mit unbeantworteter Pflichtfrage.
 - Ein Lesezeichen gleitet hinter der Karte hervor und nennt die Option, bevor du loslässt; kann ein Wischen nicht entscheiden, steht der Grund oben auf dem Bildschirm anstelle der Tabs.
-- **Rückgängig** hält eine gewischte Antwort 4 Sekunden lang auf deinem Telefon zurück, bevor sie gesendet wird.
+- **Rückgängig** hält eine gewischte Antwort 4 Sekunden lang auf deinem Telefon zurück, bevor sie gesendet wird, genau wie eine angetippte.
 
 Ist **Wischen zum Entscheiden** an, wechselst du über die Pfeile unter der Karte oder das Zählermenü zwischen Karten, ohne sie zu beantworten.
 
@@ -115,7 +119,7 @@ Sie stehen unter der Karte, von der sie stammen, die neueste Karte zuerst; tipp 
 ## Wohin die Zeit einer Aufgabe ging {#where-a-tasks-time-went}
 
 Im Protokoll einer Aufgabe folgt **Zeitleiste** auf **Info** und zeigt, wohin die Zeit der Aufgabe ging, von ihrer Erstellung bis zu ihrem Abschluss oder bis jetzt.
-Jede Bahn - Arbeitet, Überprüfungen, Review, Wartet auf dich, Wartet in der Schlange, Zusammenführen und Nichts aufgezeichnet - zeigt ihre Abschnitte auf einer gemeinsamen Uhr mit ihrer Summe; tipp auf eine Bahn, um ihre Abschnitte aufzulisten.
+Jede Bahn - Arbeitet, Überprüfungen, Review, Wartet auf dich, Wartet auf andere Arbeit, Wartet auf Starten, Wartet in der Schlange, Zusammenführen und Nichts aufgezeichnet - zeigt ihre Abschnitte auf einer gemeinsamen Uhr mit ihrer Summe; tipp auf eine Bahn, um ihre Abschnitte aufzulisten. Die Wartezeiten vor dem Start sagen, warum die Aufgabe noch nicht begonnen hatte: Sie brauchte zuerst andere Arbeit, niemand hatte ihren Start verlangt, oder sie stand in der Schlange.
 
 ## Die eigene Darstellung deines Telefons {#your-phones-own-theme}
 
@@ -130,6 +134,7 @@ Mit mehreren Computern zeigt **Deine** die Designs von jedem davon, und das gew�
 
 Einstellungen → Erscheinungsbild → **Crew-Animation gruppieren** gilt nur für dein iPhone oder iPad.
 Wähle **Nach Computer**, **Nach Projekt** oder **Keine Gruppen**, das jedes Crewmitglied um deinen ersten Offizier setzt.
+**Nach Computer** gibt auch der Crew in Cloud-Sandboxes eine Gruppe für jeden Anbieter, etwa **E2B**.
 Dein Computer und deine anderen Geräte behalten ihre eigene Wahl, und ein Crewmitglied auf einem unerreichbaren Computer bleibt bei diesem Computer.
 Es beginnt mit der Wahl deines Computers.
 
@@ -195,8 +200,17 @@ Keine Aktion beantwortet eine Karte oder ändert deine Arbeit.
 ## Einstellungen auf dem Telefon {#settings-on-the-phone}
 
 Die Einstellungen des Telefons haben zwei Seiten, oben gewählt.
-**Erster Offizier** enthält die Einstellungen deines Computers: seine Zeile, dann **Projekte**, **Intelligenz**, **Leitfäden**, **Nutzung**, **Automatisierung** und **Integrationen**, in den eigenen Worten deines Computers.
+**Erster Offizier** enthält die Einstellungen deines Computers: seine Zeile, dann **Projekte**, **Intelligenz**, **Leitfäden**, **Nutzung**, **Automatisierung**, **Integrationen** und **Community**, in den eigenen Worten deines Computers.
 Die Seite deines Computers sagt außerdem, was dieses Telefon dort tun kann, zeigt Infinitary auf diesem Computer und enthält **Tailscale in dieser App**.
+Tippe unter **Intelligenz** auf ein Konto, um dich dort erneut anzumelden, es umzubenennen, zu pausieren oder zu trennen, oder tippe auf **Weiteres Abo verbinden**.
+Dein Computer schließt jede Anmeldung ab und behält sie; dein Telefon behält nichts.
+Dein Telefon fragt nach Face ID, deinem Fingerabdruck oder deinem Code, bevor es ein Abo verbindet, erneuert oder trennt; richte darauf also zuerst einen Code ein.
+Wenn dein erster Offizier noch kein Abo hat, beginnt die Startseite des Telefons mit **Verbinde ein Abo, um anzufangen**.
+**Community** hat drei Seiten: **Suchen** durchsucht die Leitfäden und Panels, die andere teilen, **Hinzugefügt** aktualisiert oder entfernt, was du hinzugefügt hast, und **Von mir** teilt, was du gemacht hast, oder nimmt es zurück.
+Unter **Von mir** steht bei einem geteilten Eintrag, welche Kopie sich seit dem letzten Teilen geändert hat: deine, die auf GitHub oder beide.
+**Was sich geändert hat** beschreibt es in Worten, und **Übernehmen** oder **Zusammenführen** setzt ein Crewmitglied an, das dich auf einer Karte fragt, bevor sich deine Kopie ändert.
+Tippe unter **Suchen** auf einen Eintrag, um seine Seite zu öffnen: was darin ist, das Bild eines Panels, seine Versionen und **Melden**.
+Hinzufügen, Teilen und Zurücknehmen fragen dich zuerst auf einer Karte, derselben wie auf deinem Computer.
 **Dieses Telefon** (**Dieses iPad** auf einem iPad) enthält die Einstellungen des Geräts selbst: **Mitteilungen**, **Erscheinungsbild**, **Geheimnisfreigaben** und **Über**, mit der Version der App und unserer Datenschutzerklärung.
 Sobald dein Telefon einem Computer beigetreten ist, nennt das Telefon diesen Computer in seinen eigenen Worten beim Namen, etwa „Studio Mac mini ist nicht erreichbar“, statt „dein Computer“ zu sagen.
 Wenn auf deinem Computer ein Update bereitsteht, kann das Telefon es starten, nachdem es dich vorher gefragt hat.

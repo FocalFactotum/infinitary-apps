@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { SEAT_COMMAND_TOOL_NAME } from "../../src/core/axi/seatCommands";
 import { NO_SESSION_YET } from "../../src/shared/observe";
 import { observeBody, observeElement } from "./frames";
 import { type LaunchedApp, launchApp } from "./launch";
@@ -10,7 +11,7 @@ import {
 } from "./mockProvider";
 import { promptInput } from "./prompt";
 import { putInLine, reportLine, taskKey } from "./rails";
-import { noteDone, shownEntry } from "./stack";
+import { expectNoCard, noteDone, shownEntry } from "./stack";
 
 /**
  * Dev Observe (docs/dev-observe.md): unpackaged e2e always has the gate on.
@@ -97,15 +98,30 @@ test("tells the main session and every crewmate apart, then opens the settled ta
     await expect(crew).toContainText(TITLE);
 
     // Main is selected by default: the header names the kind, the transcript
-    // holds the captain's own turn and the spawn.
+    // holds the captain's own turn and the command it spawned through.
     const detail = frame.locator("[data-observe-detail]");
     // e2e-typed-words: the role line is typed in observe.frame.js, a frame script served as text that exports nothing to import
     await expect(detail.locator("[data-observe-role]")).toContainText("The first mate you talk to");
-    await expect(detail.locator('[data-observe-turn="user"]').first()).toContainText(
-      SPAWN_PROMPT_MARKER,
-    );
+    // The transcript opens at its newest turn and draws only the rows near the
+    // view, and the crewmate's report may have added turns after the captain's,
+    // a second context among them. So it is walked up a screen at a time, from
+    // the first row drawn, until the captain's turn is drawn.
+    await expect
+      .poll(
+        () =>
+          detail.locator("[data-observe-transcript]").evaluate((transcript) => {
+            const said = transcript.querySelector('[data-observe-turn="user"]')?.textContent;
+            if (!said) transcript.querySelector("[data-observe-turn]")?.scrollIntoView();
+            return said ?? "";
+          }),
+        { timeout: 15_000, intervals: [100] },
+      )
+      .toContain(SPAWN_PROMPT_MARKER);
     await expect(
-      detail.locator('[data-observe-turn="tool"]').filter({ hasText: "spawn_crewmate" }).first(),
+      detail
+        .locator('[data-observe-turn="tool"]')
+        .filter({ hasText: SEAT_COMMAND_TOOL_NAME })
+        .first(),
     ).toBeVisible();
 
     // The crewmate: brief, report, and a backend badge - never a blank pane.
@@ -114,7 +130,7 @@ test("tells the main session and every crewmate apart, then opens the settled ta
     const row = crew.locator(`[data-observe-session="${crewSessionId}"]`);
     await expect(row).toHaveCount(1);
     await row.dispatchEvent("click");
-    await expect(detail.locator("[data-observe-detail-header]")).toContainText("crewmate");
+    await expect(detail.locator("[data-observe-detail-header]")).toContainText("Crewmate");
     await expect(detail.locator("[data-observe-detail-header]")).toContainText("pi");
     await expect(detail.locator("[data-observe-turn]").first()).toBeVisible();
     await expect(detail.locator('[data-observe-turn="assistant"]').first()).toContainText(
@@ -146,7 +162,9 @@ test("tells the main session and every crewmate apart, then opens the settled ta
     // The promise remains D2/P5 above: read the same task's kept session.
     // A message beside the merge note belongs to that note's task. Read
     // and close it first so this unrelated ask becomes its own question.
+    const note = await shownEntry(page).locator("[data-card-title]").innerText();
     await noteDone(page).click();
+    await expectNoCard(page, note);
     await expect(shownEntry(page)).toHaveCount(0);
     const question = `${REACT_PROMPT_MARKER}: ${TITLE}`;
     await input.fill(question);
@@ -162,10 +180,10 @@ test("tells the main session and every crewmate apart, then opens the settled ta
     await expect(crew.getByText(question, { exact: true })).toBeVisible();
     const row = crew.locator(`[data-observe-session="${crewSessionId}"]`);
     await expect(row).toContainText(TITLE);
-    await expect(row).toContainText("done");
+    await expect(row).toContainText("Done");
     await row.dispatchEvent("click");
     const detail = frame.locator("[data-observe-detail]");
-    await expect(detail.locator("[data-observe-detail-header]")).toContainText("done");
+    await expect(detail.locator("[data-observe-detail-header]")).toContainText("Done");
     await expect(detail.locator('[data-observe-turn="assistant"]').first()).toContainText(
       MOCK_COMPLETION_TEXT,
     );

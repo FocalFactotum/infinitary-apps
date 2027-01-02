@@ -7,10 +7,11 @@ import kotlinx.serialization.json.JsonElement
 
 /**
  * A task record's Timeline tab (docs/android.md, "Tasks, Activity and the record"; the Mac's `TaskTimelineView` and
- * `taskTimeWords`, src/renderer/src/cards/): where the task's time went, as the detail read's `time` sends it. The
- * computer works the lanes out; the phone only draws them. The read stays raw JSON on `PhoneTask.time`, so a newer
- * computer's shape the phone cannot read leaves out the tab, never the record, and a lane the phone does not know is
- * left out of the tab. The iPhone's PhoneTaskTime.swift; PhoneRecordRulesTest replays the Mac's own words.
+ * `taskTimeWords`, src/renderer/src/cards/): where the task's time went, as the detail read's `splitTime` sends it, or
+ * `time` from a computer on an older app. The computer works the lanes out; the phone only draws them. The read stays
+ * raw JSON on `PhoneTask`, so a newer computer's shape the phone cannot read leaves out the tab, never the record, and
+ * a lane the phone does not know is left out of the tab. The iPhone's PhoneTaskTime.swift; PhoneRecordRulesTest
+ * replays the Mac's own words.
  */
 class PhoneTaskTime private constructor(
     /** When the task was created. */
@@ -25,6 +26,7 @@ class PhoneTaskTime private constructor(
     /** The lanes in the order the Mac draws them (`TASK_TIME_LANES`, src/shared/taskTime.ts). */
     enum class Lane(val raw: String) {
         working("working"), checks("checks"), review("review"), waitingOnYou("waiting-on-you"),
+        waitingOnWork("waiting-on-work"), waitingForStart("waiting-for-start"),
         waitingInLine("waiting-in-line"), merging("merging"), nothingRecorded("nothing-recorded");
 
         /** The lane's name (`laneWords`). */
@@ -34,6 +36,8 @@ class PhoneTaskTime private constructor(
                 checks -> PhoneMessages.taskTimeLaneChecks()
                 review -> PhoneMessages.taskTimeLaneReview()
                 waitingOnYou -> PhoneMessages.taskTimeLaneWaitingOnYou()
+                waitingOnWork -> PhoneMessages.taskTimeLaneWaitingOnWork()
+                waitingForStart -> PhoneMessages.taskTimeLaneWaitingForStart()
                 waitingInLine -> PhoneMessages.taskTimeLaneWaitingInLine()
                 merging -> PhoneMessages.taskTimeLaneMerging()
                 nothingRecorded -> PhoneMessages.taskTimeLaneNothingRecorded()
@@ -64,9 +68,9 @@ class PhoneTaskTime private constructor(
     /** The clock's right end: Now while the task is open. */
     fun end(zone: ZoneId = ZoneId.systemDefault()): String = if (open) PhoneMessages.taskTimeNow() else moment(to, zone)
 
-    /** A lane's stretches, as the Mac lists them under the clock: `9:00 AM to 9:25 AM, 25m · …`. */
+    /** A lane's stretches, as the Mac lists them under the clock: `9:00 AM to 9:25 AM, 25m`, a gap, the next. */
     fun stretches(lane: LaneRead, zone: ZoneId = ZoneId.systemDefault()): String =
-        lane.spans.joinToString(" · ") { span ->
+        lane.spans.joinToString(FACT_GAP) { span ->
             PhoneMessages.taskTimeSpanRead(
                 duration = length(span.to - span.from), from = moment(span.from, zone),
                 to = if (open && span.to == to) PhoneMessages.taskTimeNow() else moment(span.to, zone),
@@ -82,7 +86,7 @@ class PhoneTaskTime private constructor(
     companion object {
         private const val DAY = 24.0 * 60 * 60 * 1000
 
-        /** The detail read's `time`, or null when there is none the phone can read. */
+        /** A clock the detail read sent, or null when there is none the phone can read. */
         fun read(value: JsonElement?): PhoneTaskTime? {
             val from = value["from"].numeric ?: return null
             val to = value["to"].numeric ?: return null

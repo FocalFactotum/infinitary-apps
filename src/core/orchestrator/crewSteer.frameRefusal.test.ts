@@ -21,6 +21,7 @@ import {
 import {
   COMPUTERS_BYTES,
   type Frame,
+  folderBytes,
   framedPlaced,
   homeCount,
   linkRoom,
@@ -40,13 +41,24 @@ import { SESSION_COMPACTION, summaryCompaction } from "../session/compaction";
 import { FIRSTMATE_RECIPIENT, INBOX_ATTEMPT_MAX, type InboxRow } from "../storage/inboxStore";
 import { declareMergeGuidance, keptNote, outstandingGuidance } from "./mergeAuthorization";
 import { restartStanding, rowsWithStanding } from "./restartStanding";
+import { restartTold } from "./restartTold";
 import { conversationRestartWake } from "./turnWakes";
 import { guidanceMarkOf, guidanceOf, laneTurnText, RESTART_REPLAY_NOTE, renderWake } from "./wakes";
 
+// The cases weigh each order against one frame in bytes counted from the frame's size, so a 1 MiB
+// frame keeps every boundary they cross. At the link's own 64 MiB, which `crewSteer.delivery.test.ts`
+// keeps, each lane read decodes, redacts and re-frames every frame-sized row: one case held over
+// 3 GB of such strings and ran for a minute. The modules that weigh orders read this frame only in
+// an isolated worker (`unit-isolated`, vitest.config.ts).
+vi.mock("@shared/connection", async (actual) => ({
+  ...(await actual<typeof import("@shared/connection")>()),
+  CONNECTION_MAX_FRAME_BYTES: 1024 * 1024,
+}));
+
 fakeCrewTimersEachTest();
 // Each case spies on its own supervisor's approvals, and a spy left in place keeps the object it
-// replaced a method on: here the whole case, with every frame-sized order it relayed, for every
-// later file its shared worker runs.
+// replaced a method on: here the whole case, with every frame-sized order it relayed, through
+// every later case.
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -272,8 +284,10 @@ describe("a line its computer's link refused as longer than one frame", () => {
       Date.now(),
     );
 
-    // After the restart every prompt carries the computers paragraph beside the row until one is read.
-    const fill = CONNECTION_MAX_FRAME_BYTES - 16 - COMPUTERS_BYTES - probeBare + "Probe.".length;
+    // After the restart every prompt carries the computers paragraph and the task's folders beside
+    // the row until one is read.
+    const beside = COMPUTERS_BYTES + folderBytes(frames[0]);
+    const fill = CONNECTION_MAX_FRAME_BYTES - 16 - beside - probeBare + "Probe.".length;
     await relay(`Big message. ${"a".repeat(fill - "Big message. ".length)}`);
     await vi.waitFor(() => expect(frames).toHaveLength(2));
     await tick();
@@ -355,7 +369,7 @@ describe("a line its computer's link refused as longer than one frame", () => {
         undefined,
         fresh.settling.approvals.guidanceHoldOf(h.taskId, authorization()),
       ),
-    ).toContain("move_task it to this computer");
+    ).toContain("infinitary-task-axi move it to this computer");
 
     // Unchanged, the next message leaves it set aside, its attempts unspent.
     await fresh.steer.steerCrewmate(h.taskId, "Any news?", "firstmate");
@@ -844,7 +858,7 @@ describe("a line its computer's link refused as longer than one frame", () => {
     const long = rowOf("Long message.");
     expect(frames).toHaveLength(1);
     h.inbox.markDelivered([cut, long]);
-    h.inbox.resetInFlight();
+    h.inbox.holds.resetInFlight();
     reachable = true;
     expect(h.inbox.get(cut)?.cuts).toBe(1);
     expect(h.inbox.get(long)?.cuts).toBe(1);
@@ -1278,7 +1292,12 @@ describe("a line its computer's link refused as longer than one frame", () => {
       laneTurnText(
         rowsWithStanding(
           h.inbox.allFor(h.taskId).filter((row) => row.facts?.kind === "conversation-restart"),
-          restartStanding(h.tasks, h.tasks.get(h.taskId)),
+          restartStanding(h.tasks, h.tasks.get(h.taskId), h.supervisor.cards.threads.consents),
+          restartTold(
+            h.tasks,
+            h.tasks.get(h.taskId),
+            new Set(h.inbox.allFor(h.taskId).map((row) => row.id)),
+          ),
         ),
       ),
     );
@@ -1383,7 +1402,7 @@ describe("a line its computer's link refused as longer than one frame", () => {
     expect(h.inbox.inFlight(h.taskId).map((each) => each.id)).toContain(row.id);
     expect(guidanceOf(h.inbox.get(row.id)?.facts)?.refused).toBeUndefined();
     // The next launch gives back the attempt of a delivery it never heard the end of.
-    h.inbox.resetInFlight();
+    h.inbox.holds.resetInFlight();
     expect(h.inbox.get(row.id)?.attempts).toBe(2);
     expect(h.inbox.get(row.id)?.escalatedAt).toBeNull();
   });

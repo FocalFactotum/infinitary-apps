@@ -7,8 +7,10 @@ import type { CutOff } from "@shared/authFailure";
 import { REFRESH_TOKEN_LAPSED } from "@shared/credentialHealth";
 import { isCustomApiProvider } from "@shared/customApi";
 import * as m from "@shared/i18n/messages.generated";
+import { CODEX_PROVIDER_ID } from "@shared/providers";
 import {
   KEYCHAIN_VALUE_FAILURE_THERE,
+  learnsCredits,
   type QuotaSnapshotView,
   type QuotaWindowView,
 } from "@shared/quota";
@@ -48,6 +50,7 @@ import {
 } from "../quota/fetchQuota";
 import type { ProviderOutcome } from "../quota/outcome";
 import { claudeAccessOutcome } from "../quota/outcome";
+import { codexLoginHash } from "../quota/providers/codex";
 import {
   type PushedQuotaStore,
   pushedCredits,
@@ -56,6 +59,7 @@ import {
 } from "../quota/pushedQuota";
 import type { QuotaRefresh } from "../quota/quotaService";
 import {
+  latestSpentWindow,
   lowestLeft,
   readerHold,
   recordCutOff,
@@ -165,13 +169,31 @@ export type OwnAllowance = {
   /**
    * An account's Keep going on credits switch, saved on this computer: a
    * spent allowance held after a refusal ends at once when `latest` says
-   * its credits answer, since the switch was what was missing.
+   * its credits answer, since the switch was what was missing, or when the
+   * provider never says so (`learnsCredits`), whose next request is the try.
    */
   setKeepGoingOnCredits: (
     accountId: string,
     on: boolean,
     latest: QuotaSnapshotView | null | undefined,
   ) => void;
+  /**
+   * The captain's Recheck allowance, before its reading is taken: ends the
+   * refusal held on each account whose switch is on and whose provider never
+   * says its credits answer again (`learnsCredits`). Only their press does.
+   */
+  recheckCredits: () => void;
+  /**
+   * A provider served a request it charges for, asked at `startedAt`: one
+   * asked after a reading that showed the allowance spent was paid from
+   * credits. Answers whether that is news. Nothing where the reading itself
+   * says what credits do.
+   */
+  noteServedPaid: (
+    accountId: string,
+    startedAt: number,
+    latest: QuotaSnapshotView | null | undefined,
+  ) => boolean;
   /**
    * What a new snapshot changed for an account that keeps going: its feed
    * lines, said once, and the accounts whose held spent allowance ended
@@ -283,6 +305,9 @@ export function createOwnAccounts(options: OwnAccountsOptions): OwnAccounts {
   };
 }
 
+/** The least time between two reads of one key's limit that nobody asked for. */
+const SPENDING_LIMIT_ASK_MS = 60_000;
+
 /**
  * The allowance side of `createOwnAccounts`, over a store already built;
  * a test that keeps its own vault builds it with this alone.
@@ -306,6 +331,32 @@ export function ownAllowance(
   let readerStarted = 0;
   // What a reading with more left than a held refusal ends (`SensorOptions.refusalEnded`).
   let refusalEnded: ((accountId: string) => void) | undefined;
+  const limitsAsked = new Map<string, number>();
+  /**
+   * Asks each key held on a limit set at OpenRouter whether money is left,
+   * which ends a hold whose limit was raised there. OpenRouter limits how
+   * often one address may ask, so only the person's own ask skips the wait.
+   */
+  const spendingLimits = async (asked: boolean): Promise<void> => {
+    await Promise.all(
+      vault.list().map(async ({ id, enabled }) => {
+        if (!enabled || !vault.cutOff(id)?.spendingLimit) return;
+        const last = limitsAsked.get(id);
+        if (!asked && last !== undefined && now() - last < SPENDING_LIMIT_ASK_MS) return;
+        limitsAsked.set(id, now());
+        const answer = await vault.spendingLimits.key(id).catch(() => undefined);
+        // A refused key shows no limit at all: its next turn meets the 401, which asks for the sign-in.
+        if (answer === undefined || answer === "unread") return;
+        if (answer === "rejected" || !answer.spent) vault.spendingLimits.end(id);
+        else
+          vault.noteCutOff(id, {
+            class: "no_headroom",
+            spendingLimit: true,
+            ...(answer.resetsAt !== undefined ? { resetsAt: answer.resetsAt } : {}),
+          });
+      }),
+    );
+  };
   const sensed = (
     accountId: string,
     windows: QuotaWindowView[],
@@ -314,6 +365,14 @@ export function ownAllowance(
     if (left === undefined) sensedLeft.delete(accountId);
     else sensedLeft.set(accountId, left);
     if (left !== undefined && vault.noteReading(accountId, left)) refusalEnded?.(accountId);
+    const held = vault.cutOff(accountId);
+    // A refusal of learned credits is held to the reading of the moment:
+    // another meter found spent that resets later moves the hold with it.
+    if (held?.class === "no_headroom" && held.creditsState !== undefined) {
+      const later = latestSpentWindow(windows, now())?.resetsAt;
+      if (later !== undefined && later > (held.resetsAt ?? 0))
+        vault.noteCutOff(accountId, { class: "no_headroom", resetsAt: later });
+    }
     const room = roomOf(windows);
     sensedRoom.set(accountId, room);
     return room;
@@ -369,6 +428,16 @@ export function ownAllowance(
     readerRuns.set(accountId, run);
     return run;
   };
+  // No reading says a balance was topped up or Use balance turned on, so
+  // where credits are learned the captain's own press is what ends the hold,
+  // and the next request is the try.
+  const tryCreditsAgain = (accountId: string): boolean => {
+    const provider = vault.get(accountId)?.providerId;
+    if (!provider || !learnsCredits(provider)) return false;
+    if (!vault.noteCreditsAvailable(accountId)) return false;
+    refusalEnded?.(accountId);
+    return true;
+  };
   const creditsWatch = new CreditsWatch((accountId) => vault.keepsGoingOnCredits(accountId));
 
   // A Claude account's usage credential is the login in its own config
@@ -390,7 +459,15 @@ export function ownAllowance(
       return undefined;
     }
     const dir = claudeFolderOf(vault, accountId, claude.configDir);
-    if (dir === undefined) return vault.resolveForQuota(accountId);
+    if (dir === undefined) {
+      const auth = await vault.resolveForQuota(accountId);
+      const login =
+        auth?.apiKey && vault.get(accountId)?.providerId === CODEX_PROVIDER_ID
+          ? codexLoginHash(auth.apiKey)
+          : undefined;
+      if (login) vault.noteCredentialRead(accountId, { login });
+      return auth;
+    }
     // Access set up for Claude Code serves no subscription allowance, and
     // its sign-in is not the store's: the store is not read.
     const access = await claude.access();
@@ -441,7 +518,7 @@ export function ownAllowance(
         // refused the account, so a refusal moves work to another account.
         return stampSwitch(
           withPushedCredits(withRejectedReadings(view, readings, at), readings, at),
-          (accountId) => vault.servesOnCredits(accountId),
+          vault,
         );
       },
       refusalEnded: (accountId) => {
@@ -563,7 +640,7 @@ export function ownAllowance(
           write: (accountId, wait) => vault.setQuotaWait(accountId, wait),
         },
         onAccepted: (accountId, windows, plan) => {
-          vault.noteAccepted(accountId);
+          vault.noteAccepted(accountId, "reading");
           // A plan other than the last reading's can change what the account
           // is offered: its list is read now.
           if (plans.changed(accountId, plan)) void store.readAccount(accountId);
@@ -573,11 +650,13 @@ export function ownAllowance(
           // More usage credits than when a credits-only model was refused: it serves again.
           vault.modelHolds.noteCreditsLeft(accountId, room.creditsLeft);
         },
+        onRejected: (accountId) => vault.noteRejected(accountId),
         now,
       });
     },
     reading: (refresh) => async (reason) => {
       try {
+        await spendingLimits(reason === "demand" || reason === "account-changed");
         return await refresh(reason);
       } finally {
         void served.retryDeferred();
@@ -637,7 +716,19 @@ export function ownAllowance(
     setKeepGoingOnCredits: (accountId, on, latest) => {
       vault.setKeepGoingOnCredits(accountId, on);
       const row = latest?.providers.find((provider) => provider.accountId === accountId);
-      if (on && row?.credits?.state === "available") vault.noteCreditsAvailable(accountId);
+      if (!on || tryCreditsAgain(accountId)) return;
+      if (row?.credits?.state === "available") vault.noteCreditsAvailable(accountId);
+    },
+    recheckCredits: () => {
+      for (const account of vault.list()) tryCreditsAgain(account.id);
+    },
+    noteServedPaid: (accountId, startedAt, latest) => {
+      const provider = vault.get(accountId)?.providerId;
+      if (!provider || !learnsCredits(provider)) return false;
+      const row = latest?.providers.find((entry) => entry.accountId === accountId);
+      if (!latest || !row || (row.measuredAt ?? latest.fetchedAt) > startedAt) return false;
+      if (!latestSpentWindow(row.windows, startedAt)) return false;
+      return vault.noteServedOnCredits(accountId);
     },
     noteCredits: (snapshot) => {
       const change = creditsWatch.observe(snapshot, now());

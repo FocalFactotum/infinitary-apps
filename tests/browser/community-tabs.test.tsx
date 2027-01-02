@@ -10,6 +10,7 @@ import { useShellStore } from "../../src/renderer/src/app/store";
 import { fakeBridge } from "./bridge";
 import { afterNextFrame, button, shown } from "./devicesTab";
 import { freshHome } from "./freshHome";
+import { foundIn } from "./sharedList";
 import { openSize, openWindow } from "./window";
 
 /**
@@ -37,11 +38,12 @@ const listing = (id: string, change: Partial<Listing> = {}): Listing => ({
   ...change,
 });
 
-const from = (id: string, version: string) => ({
+const from = (id: string, version: string, commit?: string) => ({
   id,
   author: "ana-r",
   source: `https://github.com/ana-r/desk/${id}`,
   version,
+  ...(commit ? { commit } : {}),
 });
 
 const LISTED = [
@@ -52,8 +54,11 @@ const LISTED = [
 ];
 
 const PANELS: AddedPanelView[] = [
-  { title: "older clock", added: { ...from("older-clock", "1.0.0"), update: "1.2.0" } },
-  { title: "newest clock", added: from("newest-clock", "1.2.0") },
+  {
+    title: "older clock",
+    added: { ...from("older-clock", "1.0.0", "a".repeat(40)), update: "1.2.0" },
+  },
+  { title: "newest clock", added: from("newest-clock", "1.2.0", "b".repeat(40)) },
   {
     title: "bad clock",
     added: { ...from("bad-clock", "1.0.0"), withdrawn: "harmful", stopped: true },
@@ -61,12 +66,12 @@ const PANELS: AddedPanelView[] = [
   { title: "folder clock", added: { ...from("folder-clock", "1.0.0"), source: "/work/clock" } },
 ];
 
-/** Every way an item of the person's own can stand, with the line it draws and its buttons. */
+/** Every way an item of the person's own can stand, with the line it draws and its buttons; one the list holds opens its page by its name. */
 const MINE: [MineItem, string, string[]][] = [
   [
     { kind: "panel", id: "tokyo-clock", name: "Tokyo", stands: "shared", version: "1.2.0" },
     "Shared as version 1.2.0.",
-    ["Share a new version of Tokyo", "Take Tokyo back"],
+    ["Tokyo", "Share a new version of Tokyo", "Take Tokyo back"],
   ],
   [
     { kind: "panel", id: "drafts", name: "Drafts", stands: "unshared" },
@@ -76,7 +81,7 @@ const MINE: [MineItem, string, string[]][] = [
   [
     { kind: "panel", id: "back", name: "Back", stands: "taken-back", version: "1.0.0" },
     "You took it back. People who added it keep their copy.",
-    ["Share a new version of Back"],
+    ["Back", "Share a new version of Back"],
   ],
   [
     { kind: "panel", id: "sharing", name: "Sharing", stands: "unshared", open: "share" },
@@ -86,12 +91,12 @@ const MINE: [MineItem, string, string[]][] = [
   [
     { kind: "panel", id: "bad", name: "Bad", stands: "harmful", version: "1.0.0" },
     "Withdrawn from Community as harmful.",
-    [],
+    ["Bad"],
   ],
   [
     { kind: "panel", id: "lost", name: "Lost", stands: "gone", version: "1.0.0" },
     "Its files are gone from your repository, so Community no longer offers it.",
-    ["Share a new version of Lost"],
+    ["Lost", "Share a new version of Lost"],
   ],
   [
     { kind: "panel", id: "whose", name: "Whose", stands: "signed-out" },
@@ -119,15 +124,21 @@ test("Community's tabs: find, what was added, what the person made, and the proj
     opened.push(url);
     return { ok: true };
   });
-  bridge.answer("inf:settings:listings:get", {
-    state: "ready",
-    readAt: Date.now(),
-    listings: LISTED,
-    added: PANELS.map((one) => one.added.id),
-    blocked: [],
-  });
+  bridge.answer("inf:settings:listings:find", (ask) =>
+    foundIn(
+      {
+        state: "ready",
+        readAt: Date.now(),
+        listings: LISTED,
+        added: ["newest-clock"],
+        behind: ["older-clock"],
+        mine: ["tokyo-clock"],
+      },
+      ask,
+    ),
+  );
   let mine: MineItem[] = [];
-  bridge.answer("inf:settings:listings:mine", () => mine);
+  bridge.answer("inf:settings:listings:copies", () => ({ items: mine, unmatched: [] }));
   let panels: AddedPanelView[] = [];
   bridge.answer("inf:settings:added-panels:get", () => panels);
   await openSize();
@@ -199,12 +210,26 @@ test("Community's tabs: find, what was added, what the person made, and the proj
     expect(names(row), item.id).toEqual(buttons);
   }
 
+  // Its page opens from its name by keys, and Escape goes back to it (the item page's approved plan).
+  const mineTitle = button(
+    await shown('[data-setting="community-mine-panel-tokyo-clock"]'),
+    "Tokyo",
+  );
+  mineTitle.focus();
+  await userEvent.keyboard("{Enter}");
+  await shown('[data-community-item="tokyo-clock"]');
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(active).toBe(mineTitle);
+  expect(chosen()).toBe("mine");
+
   // Take back asks the item's share task, by keys; the row then says so and keeps the focus.
   const asked: ShareRequest[] = [];
   bridge.answer("inf:settings:share", (request) => {
     asked.push(request);
     mine = mine.map((one) =>
-      one.id === request.id ? { ...one, open: request.ask ?? "share" } : one,
+      one.id === request.id
+        ? { ...one, open: request.ask === "take-back" ? "take-back" : "share" }
+        : one,
     );
     return { started: true, taskId: "t-share", title: "Take back Tokyo", already: false };
   });
@@ -215,11 +240,11 @@ test("Community's tabs: find, what was added, what the person made, and the proj
     .poll(async () => (await tokyo()).textContent)
     .toContain("Being taken back. A card asks you before anything changes.");
   expect(asked).toEqual([{ kind: "panel", id: "tokyo-clock", ask: "take-back" }]);
-  expect((await tokyo()).querySelectorAll("button")).toHaveLength(0);
+  expect(names(await tokyo())).toEqual(["Tokyo"]);
   await expect.poll(() => active().dataset.mineOpen).toBe("take-back");
 
   // Its task closes: the public list is asked for again, and the row follows it.
-  const reads = bridge.requests("inf:settings:listings:get").length;
+  const reads = bridge.requests("inf:settings:listings:find").length;
   mine = mine.map(({ open: _, ...one }) =>
     one.id === "tokyo-clock" ? { ...one, stands: "taken-back" } : one,
   );
@@ -230,8 +255,8 @@ test("Community's tabs: find, what was added, what the person made, and the proj
     .poll(async () => (await tokyo()).textContent)
     .toContain("You took it back. People who added it keep their copy.");
   await expect
-    .poll(() => bridge.requests("inf:settings:listings:get").slice(reads))
-    .toContainEqual([true]);
+    .poll(() => bridge.requests("inf:settings:listings:find").slice(reads))
+    .toContainEqual([{ words: "", each: true, read: "newest" }]);
 
   // A press that starts nothing says why, and keeps the button.
   bridge.answer("inf:settings:share", { started: false, why: "could-not-start" });
@@ -249,13 +274,13 @@ test("Community's tabs: find, what was added, what the person made, and the proj
   const added = (id: string) => shown(`[data-setting="community-added-${id}"]`);
   const older = await added("older-clock");
   expect(older.querySelector("[data-added-from]")?.textContent).toBe(
-    "By ana-r · github.com/ana-r/desk/older-clock · version 1.0.0",
+    "By ana-r\u2003github.com/ana-r/desk/older-clock\u2003version 1.0.0",
   );
   const link = button(older, "github.com/ana-r/desk/older-clock");
   expect(getComputedStyle(link).textDecorationLine).toBe("underline");
   link.focus();
   await userEvent.keyboard("{Enter}");
-  // One the list no longer names opens its folder as it is now.
+  // One whose record names no commit opens its folder as it is now.
   button(await added("bad-clock"), "github.com/ana-r/desk/bad-clock").click();
   await expect
     .poll(() => opened)
@@ -265,6 +290,7 @@ test("Community's tabs: find, what was added, what the person made, and the proj
     ]);
   expect(names(await added("folder-clock"))).toEqual(["Remove folder clock"]);
   expect(names(await added("newest-clock"))).toEqual([
+    "newest clock",
     "github.com/ana-r/desk/newest-clock",
     "Remove newest clock",
   ]);
@@ -314,7 +340,7 @@ test("Community's tabs: find, what was added, what the person made, and the proj
   expect(bridge.requests("inf:settings:added:update")).toEqual([["older-clock"]]);
 
   // A first mate's computer that has the lists but not these tabs keeps Find, and is never asked for the rest.
-  const askedMine = bridge.requests("inf:settings:listings:mine").length;
+  const askedMine = bridge.requests("inf:settings:listings:copies").length;
   const view: ThisMac = {
     role: "view",
     deviceId: "air",
@@ -336,5 +362,5 @@ test("Community's tabs: find, what was added, what the person made, and the proj
   await shown('[data-community-older="mine"]');
   await userEvent.click(tab("Find"));
   await found("free-clock");
-  expect(bridge.requests("inf:settings:listings:mine")).toHaveLength(askedMine);
+  expect(bridge.requests("inf:settings:listings:copies")).toHaveLength(askedMine);
 });

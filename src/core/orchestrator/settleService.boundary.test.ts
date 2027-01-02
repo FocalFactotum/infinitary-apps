@@ -223,7 +223,7 @@ describe("an app-approved merge with a reported check-back", () => {
           until: 1_200_000,
         }),
       "scheduled continuation",
-      "refused",
+      "continuation",
     ],
     [
       "captain gate",
@@ -407,6 +407,81 @@ describe("a kept merge the captain's answer holds at the last look", () => {
   });
 });
 
+// A kept merge a scheduled continuation or the plan's allowance held at the
+// last look read "GitHub refused it" in Activity, and the first mate was told
+// to steer the crewmate to fix the cause, though nothing had been sent.
+describe("a kept merge a gate that ends by itself holds at the last look", () => {
+  const feedLines = (world: World, taskId: string) =>
+    world.tasks
+      .timeline(taskId)
+      .filter((event) => event.data?.feedLine === true)
+      .map((event) => event.text);
+
+  it("says the task waits for its scheduled continuation and nothing needs fixing", async () => {
+    const world = settleWorld();
+    world.live.autonomy = true;
+    seedDelivery(world.tasks, TASK, {
+      mergeAuthorization: standingApproval({ issuer: "autonomy" }),
+    });
+    const sent = lastLook(world, () =>
+      world.tasks.placement.setGate(TASK, { kind: "at-time", until: 1_200_000 }),
+    );
+
+    await world.kept.runMergeAuthorization(TASK);
+
+    expect(sent).toEqual([]);
+    expect(world.tasks.get(TASK)?.delivery?.mergeAuthorization?.waiting).toMatchObject({
+      on: "continuation",
+      head: HEAD,
+    });
+    expect(feedLines(world, TASK).at(-1)).toBe(m.keptContinuation());
+    expect(feedLines(world, TASK).join("\n")).not.toContain("refused");
+    const wake = JSON.stringify(world.wakes.at(-1));
+    expect(wake).toContain("The task's scheduled continuation holds the merge, not GitHub");
+    expect(wake).not.toContain("fix the cause");
+
+    world.tasks.placement.setGate(TASK, null);
+    lastLook(world, () => {});
+    await world.kept.runMergeAuthorization(TASK);
+    expect(world.tasks.get(TASK)).toMatchObject({ status: "done", closedReason: "merged" });
+  });
+
+  it("says the task waits for the plan's allowance and nothing needs fixing", async () => {
+    const world = settleWorld();
+    world.live.autonomy = true;
+    seedDelivery(world.tasks, TASK, {
+      mergeAuthorization: standingApproval({ issuer: "autonomy" }),
+    });
+    // Only open work holds on an allowance gate: a start that went back in line
+    // keeps its working copy and waits there for the allowance.
+    const sent = lastLook(world, () => {
+      world.tasks.starts.returnStart(TASK, {
+        kind: "lost",
+        text: "The start was lost.",
+        step: "start",
+        keepWorkspace: true,
+      });
+      world.tasks.placement.setGate(TASK, { kind: "quota-reset", ref: "bucket:high" });
+    });
+
+    await world.kept.runMergeAuthorization(TASK);
+
+    expect(sent).toEqual([]);
+    expect(world.tasks.get(TASK)?.status).toBe("open");
+    expect(world.tasks.get(TASK)?.delivery?.mergeAuthorization?.waiting).toMatchObject({
+      on: "allowance",
+      head: HEAD,
+    });
+    expect(feedLines(world, TASK).at(-1)).toBe(m.keptAllowance());
+    expect(feedLines(world, TASK).join("\n")).not.toContain("refused");
+    const wake = JSON.stringify(world.wakes.at(-1));
+    expect(wake).toContain(
+      "The task waits for the plan's allowance, which holds the merge, not GitHub",
+    );
+    expect(wake).not.toContain("fix the cause");
+  });
+});
+
 describe("a settle's refusals before anything goes out", () => {
   it("refuses a merge while another settle owns the task, as contention", async () => {
     const world = settleWorld();
@@ -424,6 +499,83 @@ describe("a settle's refusals before anything goes out", () => {
     expect(
       world.tasks.timeline(TASK).filter((event) => event.data?.refused === "merge-pr"),
     ).toHaveLength(0);
+  });
+
+  // The captain's words: "make all operations for first mate non-blocking". What the record alone
+  // refuses is refused in place, not saved and told in a turn of its own.
+  it.each(["merge-pr", "land"] as const)(
+    "refuses a first mate %s with a part still open from the record alone",
+    (mode) => {
+      const world = settleWorld();
+      world.live.autonomy = true;
+      if (mode === "land") world.live.delivery = "local-only";
+      expect(world.settle.refusedOnRecord(TASK, mode)).toBeUndefined();
+      seedTask(world.tasks, {
+        id: "part",
+        title: "Draw the dial",
+        status: "queued",
+        parentId: TASK,
+      });
+      const refused = world.settle.refusedOnRecord(TASK, mode);
+      expect(refused?.text).toMatch(/^Cannot merge: /);
+      expect(refused?.refusal).toMatchObject({ refused: "children-open" });
+      expect(world.settle.refusedOnRecord(TASK, mode, undefined, true)).toBeUndefined();
+      // The task's Activity keeps why, without the sentence that tells the first mate what to run.
+      const [note] = world.tasks.timeline(TASK).filter((event) => event.data?.refused === mode);
+      expect(refused?.text).toContain("Soft hold parts");
+      expect(note?.text).toMatch(/^Cannot merge: /);
+      expect(note?.text).not.toContain("Soft hold");
+    },
+  );
+
+  it("saves a merge into the batch that the captain's recorded words approve, a part open or not", () => {
+    const world = settleWorld();
+    world.repos.configure("project", { delivery: "queue-pr" });
+    seedTask(world.tasks, { id: "part", title: "Draw the dial", status: "queued", parentId: TASK });
+    expect(world.settle.refusedOnRecord(TASK, "merge-pr")?.refusal?.refused).toBe("children-open");
+    world.tasks.delivery.recordPermissionRecords(TASK, {
+      override: { words: "merge", holds: ["asks-first"], until: "version", head: HEAD, at: 1_100 },
+    });
+    expect(world.settle.refusedOnRecord(TASK, "merge-pr")).toBeUndefined();
+  });
+
+  it("refuses a local merge without the captain's yes from the record, and a pull request's only after its host is read", () => {
+    const world = settleWorld();
+    // One already merged there closes as merged, with autonomy on or off.
+    expect(world.settle.refusedOnRecord(TASK, "merge-pr")).toBeUndefined();
+    world.live.delivery = "local-only";
+    expect(world.settle.refusedOnRecord(TASK, "land")?.refusal).toMatchObject({
+      refused: "autonomy-off",
+    });
+  });
+
+  it("refuses a local merge while a review's question waits for the captain from the record", () => {
+    const world = settleWorld();
+    world.live.autonomy = true;
+    world.live.delivery = "local-only";
+    seedTask(world.tasks, {
+      id: "review",
+      title: "Review the meter",
+      status: "running",
+      parentId: TASK,
+      shape: { kind: "review" },
+    });
+    world.cards.put({
+      id: "card-zone",
+      taskId: "review",
+      reviewTaskId: "review",
+      author: "crewmate",
+      priority: 1,
+      title: "Which zone reads first?",
+      meta: "review",
+      body: "<p>Two zones read at once.</p>",
+      actions: [{ id: "north", label: "North" }],
+      status: "ready",
+      createdAt: 1_000,
+    });
+    expect(world.settle.refusedOnRecord(TASK, "land", undefined, true)?.text).toContain(
+      '"Which zone reads first?"',
+    );
   });
 
   it("refuses a first mate merge under the autonomy hold, naming the merge card's button", async () => {

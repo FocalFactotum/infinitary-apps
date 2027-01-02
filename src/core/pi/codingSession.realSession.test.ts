@@ -1,7 +1,11 @@
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { codingSpec } from "../../../tests/helpers/codingSession";
@@ -456,11 +460,26 @@ describe("the Pi coding session's production contract", () => {
   });
 
   it("opens an existing session file when resuming", async () => {
-    await openCodingSession({ ...spec, sessionFile: "/tmp/existing.jsonl" });
+    const existing = join(scratchDir("crew-record-"), "existing.jsonl");
+    writeFileSync(existing, "");
+    await openCodingSession({ ...spec, sessionFile: existing });
     expect(piMocks.sessionManagerOpen).toHaveBeenCalledWith(
-      "/tmp/existing.jsonl",
+      existing,
       "/tmp/crewmates/task-1/sessions",
       "/tmp/worktrees/task-1",
+    );
+  });
+
+  // Pi's own open would start an empty conversation under the lost file's name (INF-19193).
+  it("opens a new conversation in its sessions folder when the recorded file is gone", async () => {
+    const gone = join(scratchDir("crew-record-"), "gone.jsonl");
+    piMocks.sessionManagerOpen.mockClear();
+    piMocks.sessionManagerCreate.mockClear();
+    await openCodingSession({ ...spec, sessionFile: gone });
+    expect(piMocks.sessionManagerOpen).not.toHaveBeenCalled();
+    expect(piMocks.sessionManagerCreate).toHaveBeenCalledWith(
+      "/tmp/worktrees/task-1",
+      "/tmp/crewmates/task-1/sessions",
     );
   });
 
@@ -470,8 +489,31 @@ describe("the Pi coding session's production contract", () => {
       string,
       unknown
     >;
-    expect(options.tools).toEqual([...CREWMATE_TOOLS, "emit_card"]);
-    expect(customToolNames(options)).toEqual(["emit_card"]);
+    expect(options.tools).toEqual([
+      ...CREWMATE_TOOLS.filter((name) => name !== "grep" && name !== "find"),
+      "emit_card",
+      "grep",
+      "find",
+    ]);
+    expect(customToolNames(options)).toEqual(["emit_card", "grep", "find"]);
+  });
+
+  // Pi's grep and find start rg and fd themselves; the session's own copies
+  // run them as the task's programs (`ownedSearch`).
+  it("serves Pi's grep and find as the session's own, with their programs the task's", async () => {
+    await openCodingSession(spec);
+    const options = (piMocks.createAgentSession.mock.calls.at(-1) as unknown[])[0] as Record<
+      string,
+      unknown
+    >;
+    const tools = options.customTools as ToolDefinition[];
+    for (const name of ["grep", "find"]) {
+      const tool = tools.find((candidate) => candidate.name === name);
+      expect(tool?.parameters).toEqual(
+        (name === "grep" ? createGrepToolDefinition : createFindToolDefinition)(spec.cwd)
+          .parameters,
+      );
+    }
   });
 
   // INF-2223: a failed stop is not proof that a backend released its store.
@@ -521,10 +563,12 @@ describe("the Pi coding session's production contract", () => {
     // Pi's blocking builtin bash steps aside; the name appears exactly once,
     // pointing at the custom tool.
     expect(options.tools).toEqual([
-      ...CREWMATE_TOOLS.filter((name) => name !== "bash"),
+      ...CREWMATE_TOOLS.filter((name) => name !== "bash" && name !== "grep" && name !== "find"),
       "emit_card",
       "bash",
+      "grep",
+      "find",
     ]);
-    expect(customToolNames(options)).toEqual(["emit_card", "bash"]);
+    expect(customToolNames(options)).toEqual(["emit_card", "bash", "grep", "find"]);
   });
 });

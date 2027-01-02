@@ -7,11 +7,11 @@ import {
   SdkHttpError,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { IntegrationOutcomeUnknown } from "../../binding";
+import { IntegrationOutcomeUnknown, PlaceError } from "../../binding";
 import type { GoogleKeptCalls, KeptCall } from "./keptCalls";
 
 /**
- * Google's Gmail, Calendar, Drive, Docs and Sheets MCP servers (docs/integrations.md, "Google"):
+ * Google's Gmail, Calendar, Drive, Docs, Sheets and Chat MCP servers (docs/integrations.md, "Google"):
  * one MCP client per service, reached over the SDK's streamable HTTP
  * transport with the Google sign-in's access key on every request. Google
  * speaks the 2026-07-28 protocol, so a confirmation it asks for arrives as
@@ -25,7 +25,7 @@ import type { GoogleKeptCalls, KeptCall } from "./keptCalls";
  * and whose `state` the same call takes back with the captain's pick.
  */
 
-export type GoogleService = "gmail" | "calendar" | "drive" | "docs" | "sheets";
+export type GoogleService = "gmail" | "calendar" | "drive" | "docs" | "sheets" | "chat";
 
 /**
  * A response cache that keeps nothing. Once the SDK's client holds a tool
@@ -56,7 +56,7 @@ export type GoogleMcpOptions = {
   service: GoogleService;
   /** The service's MCP address. */
   url: string;
-  /** The service's name in words served to the crew: Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets. */
+  /** The service's name in words served to the crew: Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Google Chat. */
   label: string;
   /** The app's version, named to Google as the client's. */
   version: string;
@@ -82,7 +82,7 @@ export type GoogleMcpOptions = {
 };
 
 /** Google's tool answered that it did not do it (`isError`), with Google's own words. */
-export class GoogleToolRefused extends Error {}
+export class GoogleToolRefused extends PlaceError {}
 
 /** One of the choices Google's question offers, as Google names and words it. */
 export type GoogleChoice = { value: string; label: string };
@@ -91,8 +91,8 @@ export type GoogleChoice = { value: string; label: string };
  * Google's question about one tool call, for the captain: its words, its
  * question line, its choices, and the call to retry. `asker` is the service
  * the call went to, in the words its card names it by (Gmail, Google
- * Calendar, Google Drive, Google Docs, Google Sheets), never read from
- * Google's words.
+ * Calendar, Google Drive, Google Docs, Google Sheets, Google Chat), never
+ * read from Google's words.
  */
 export type GoogleConfirm = {
   message: string;
@@ -112,10 +112,10 @@ export type GoogleConfirm = {
 };
 
 /** The tool call stopped to ask the captain (`GoogleConfirm`). */
-export class GoogleAsksToConfirm extends Error {
+export class GoogleAsksToConfirm extends PlaceError {
   constructor(readonly confirm: GoogleConfirm) {
     // i18n-exempt: an error's words, which no person reads
-    super(`Google asks to confirm: ${confirm.message}`);
+    super(`Google asks to confirm: ${confirm.message}`, confirm.message);
   }
 }
 
@@ -153,27 +153,36 @@ export type GoogleRun = {
   reused: KeptCall[];
   finished: KeptCall[];
   kept?: GoogleKeptCalls;
+  /**
+   * The arguments of the call Google stopped, when a call before it changed
+   * or sent something and its answer is no longer held.
+   */
+  lost?: Record<string, unknown>;
 };
+
+/** Why a change is not called a second time (`GoogleRun.lost`). */
+// i18n-exempt: words served to the crew, which stay English
+const LOST_STEP =
+  "A step of this action changed or sent something before Google asked, and the app no longer holds that step's answer, so nothing ran again. Check in Google what that step did before calling again.";
 
 /**
  * A run for one action. An answer whose earlier calls are no longer held,
  * after a restart, runs them again, unless one of them changed or sent
- * something: then nothing runs, since running it again would do it twice.
+ * something (`lost`): then no change runs but the one the captain answered
+ * for, since running it again would do it twice.
  */
 export function googleRun(kept?: GoogleKeptCalls, answer?: GoogleAnswer): GoogleRun {
   if (!answer) return { reused: [], finished: [], ...(kept ? { kept } : {}) };
   const state = stateOf(answer);
-  const reused = state.kept !== undefined ? kept?.take(state.kept) : [];
-  if (!reused && state.changed)
-    // i18n-exempt: words served to the crew, which stay English
-    throw new Error(
-      "A step of this action changed or sent something before Google asked, and the app no longer holds that step's answer, so nothing ran again. Check in Google what that step did before calling again.",
-    );
+  const reused = state.kept !== undefined ? kept?.take(state.kept) : undefined;
   return {
     answer: { answer, state },
     reused: reused ?? [],
     finished: [],
     ...(kept ? { kept } : {}),
+    ...(!reused && state.changed
+      ? { lost: (jsonOf(state.args) as Record<string, unknown> | undefined) ?? {} }
+      : {}),
   };
 }
 
@@ -189,6 +198,18 @@ export type GoogleTool = ((
 ) => Promise<Record<string, unknown>>) & {
   /** Whether the service's tool list names this tool, read once a connection. */
   lists: (tool: string) => Promise<boolean>;
+  /**
+   * A read of how things stand now: an answer an earlier run kept, from
+   * before Google's question waited on the captain, is not taken for it. A
+   * read Google itself asked about is, or it would be asked about each time.
+   */
+  fresh: (tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /**
+   * Set when this run can call no change again (`GoogleRun.lost`): the
+   * arguments of the call the captain answered for, from which an action
+   * that names there what its earlier step made can go on.
+   */
+  lost?: Record<string, unknown>;
 };
 
 /** A failure the transport's fetch raised; `left` when it was a tool call that may have reached Google. */
@@ -341,7 +362,7 @@ function confirmOf(
     property,
     ...(typeof result.requestState === "string" ? { requestState: result.requestState } : {}),
     ...(kept !== undefined ? { kept } : {}),
-    ...(kept !== undefined && run.finished.some((call) => call.change)
+    ...(run.lost || (kept !== undefined && run.finished.some((call) => call.change))
       ? { changed: true as const }
       : {}),
   };
@@ -511,8 +532,11 @@ export function googleMcp(options: GoogleMcpOptions): {
       }
       // Google failed while it held a change: whether it happened is not known.
       if (change && error.code === -32603)
-        throw new IntegrationOutcomeUnknown(`${options.label} failed: ${error.message}`);
-      throw new Error(`${options.label} refused: ${error.message}`);
+        throw new IntegrationOutcomeUnknown(
+          `${options.label} failed: ${error.message}`,
+          error.message,
+        );
+      throw new PlaceError(`${options.label} refused: ${error.message}`, error.message);
     }
     await letGo();
     if (SdkHttpError.isInstance(error))
@@ -549,17 +573,25 @@ export function googleMcp(options: GoogleMcpOptions): {
   };
 
   const tools = (run: GoogleRun = googleRun()): GoogleTool => {
-    const call = async (tool: string, args: Record<string, unknown>, change = false) => {
+    const { lost } = run;
+    const call = async (
+      tool: string,
+      args: Record<string, unknown>,
+      change = false,
+      fresh = false,
+    ) => {
       const same = (entry: { service?: string; tool: string; args: string }) =>
         (entry.service === undefined || entry.service === options.service) &&
         entry.tool === tool &&
         entry.args === canonical(args);
-      const at = run.reused.findIndex(same);
+      const at = run.reused.findIndex((entry) => same(entry) && (!fresh || entry.asked === true));
       if (at !== -1) {
         const [earlier] = run.reused.splice(at, 1) as [KeptCall];
         run.finished.push(earlier);
         return earlier.result;
       }
+      const answering = run.answer && same(run.answer.state) ? run.answer : undefined;
+      if (lost && change && !answering) throw new Error(LOST_STEP);
       const finished = (result: Record<string, unknown>) => {
         run.finished.push({
           service: options.service,
@@ -568,6 +600,7 @@ export function googleMcp(options: GoogleMcpOptions): {
           args: canonical(args),
           result,
           change,
+          ...(answering ? { asked: true as const } : {}),
         });
         return result;
       };
@@ -578,7 +611,6 @@ export function googleMcp(options: GoogleMcpOptions): {
         // Nothing was called yet, so nothing changed.
         return failed(error, false);
       }
-      const answering = run.answer && same(run.answer.state) ? run.answer : undefined;
       if (answering) delete run.answer;
       let result: unknown;
       try {
@@ -612,7 +644,7 @@ export function googleMcp(options: GoogleMcpOptions): {
       const done = result as CallToolResult;
       if (done.isError) {
         const said = textOf(done);
-        throw new GoogleToolRefused(`${options.label} refused${said ? `: ${said}` : "."}`);
+        throw new GoogleToolRefused(`${options.label} refused${said ? `: ${said}` : "."}`, said);
       }
       if (done.structuredContent && typeof done.structuredContent === "object")
         return finished(done.structuredContent as Record<string, unknown>);
@@ -621,7 +653,15 @@ export function googleMcp(options: GoogleMcpOptions): {
         parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {},
       );
     };
-    return Object.assign(call, { lists });
+    const tool: GoogleTool = Object.assign(
+      (name: string, args: Record<string, unknown>, change?: boolean) => call(name, args, change),
+      {
+        lists,
+        fresh: (name: string, args: Record<string, unknown>) => call(name, args, false, true),
+        ...(lost ? { lost } : {}),
+      },
+    );
+    return tool;
   };
 
   return { tools, close: letGo };

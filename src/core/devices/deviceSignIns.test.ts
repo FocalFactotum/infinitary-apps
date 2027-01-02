@@ -269,6 +269,63 @@ describe("a computer's sign-ins view", () => {
       signIns.dispose();
     }
   });
+  // The approved plan for OpenCode Go's credits: an older computer refuses
+  // the switch for it, and only the captain's own press ends a refusal there.
+  it("sends an OpenCode Go account's switch, and the captain's Recheck, only to a computer that lists the change", async () => {
+    const changes = ["computer-keep-going", "computer-account-settings"];
+    const ask = vi.fn(async (_deviceId: string, channel: string) =>
+      channel === "inf:sign-ins:list"
+        ? {
+            providers: [],
+            accounts: [
+              {
+                id: "acct-go",
+                providerId: "opencode-go",
+                kind: "api_key",
+                label: "Go",
+                enabled: true,
+                connected: true,
+                pinned: false,
+                createdAt: 1,
+              },
+            ],
+            quota: null,
+          }
+        : { ok: true },
+    );
+    const signIns = new DeviceSignIns({
+      devices: () => [MINI],
+      work: {
+        ask,
+        onWorkDevice: () => () => {},
+        inReach: () => true,
+        version: () => ({ contract: PROTOCOL_VERSION, takesWork: true, changes: [...changes] }),
+      },
+      emit: () => {},
+      broadcastEvent: () => {},
+    });
+    const sent = (channel: string) =>
+      ask.mock.calls.filter(([, asked]) => asked === channel).map((call) => (call as unknown[])[2]);
+    try {
+      await signIns.refresh(MINI.id);
+      expect(signIns.view()[0]?.learnedCredits).toBeUndefined();
+      await expect(signIns.keepGoing(MINI.id, "acct-go", true)).rejects.toThrow(
+        "Update Infinitary on Mac mini to keep going on credits there.",
+      );
+      await signIns.readAllowance();
+      expect(sent("inf:sign-ins:read-allowance")).toEqual([[]]);
+
+      changes.push("opencode-go-credits", "antigravity-on-computers");
+      expect(signIns.view()[0]?.learnedCredits).toBe(true);
+      await expect(signIns.keepGoing(MINI.id, "acct-go", true)).resolves.toEqual({ ok: true });
+      expect(sent("inf:sign-ins:keep-going")).toEqual([[{ accountId: "acct-go", on: true }]]);
+      await signIns.readAllowance("opened");
+      await signIns.readAllowance();
+      expect(sent("inf:sign-ins:read-allowance")).toEqual([[], [], [{ recheck: true }]]);
+    } finally {
+      signIns.dispose();
+    }
+  });
   // The reader-claude-access part of the approved hub allowance plan: a
   // computer that runs work keeps and runs the allowance reader of its own
   // Claude Code access account, and receives the command only once it lists
@@ -423,7 +480,7 @@ describe("a computer's sign-ins view", () => {
         expect.objectContaining({ signInId: order.signInId, accountId: "acct-codex" }),
       ]);
       await expect(signIns.redeemSavedReset(MINI.id, "acct-codex", true)).rejects.toThrow(
-        m.accountsSavedResetBusy({ account: "Codex · Work" }),
+        m.accountsSavedResetBusy({ account: "Codex\u2003Work" }),
       );
       await signIns.start(MINI.id, "anthropic-claude", "oauth");
       expect(ask.mock.calls.map(([, channel]) => channel)).not.toContain("inf:sign-ins:cancel");
@@ -488,7 +545,9 @@ describe("a computer's sign-ins view", () => {
       const lost = signIns.redeemSavedReset(MINI.id, "acct-codex", false);
       await vi.waitFor(() => expect(orders()).toHaveLength(4));
       contactOf?.({ deviceId: MINI.id, contact: "in-reach" });
-      await expect(lost).rejects.toThrow(m.accountsSavedResetUnclear({ account: "Codex · Work" }));
+      await expect(lost).rejects.toThrow(
+        m.accountsSavedResetUnclear({ account: "Codex\u2003Work" }),
+      );
     } finally {
       signIns.dispose();
     }
@@ -561,7 +620,7 @@ describe("a computer's sign-ins view", () => {
       expect(failure).toBe(
         "Mac mini reconnected, so the earlier sign-in stopped. Try signing in again.",
       );
-      expect(failure).not.toBe(m.accountsSavedResetUnclear({ account: "Codex · Work" }));
+      expect(failure).not.toBe(m.accountsSavedResetUnclear({ account: "Codex\u2003Work" }));
 
       // A turn-off that computer refuses stays under the account's row, so the switch is not left on unseen.
       refuseOff = true;
@@ -661,6 +720,11 @@ describe("a computer's sign-ins view", () => {
       // INF-4280's audit, fix 2: a host it holds no sign-in to is refused before anything is sent.
       await expect(signIns.signOutForge(MINI.id, "gitlab.com")).rejects.toThrow(
         "Mac mini has no sign-in to gitlab.com. Signed in: github.com.",
+      );
+      // An account already gone there is named by its host, never by its key (#2834).
+      const gone = signIns.signOutForge(MINI.id, "github.com+96e8e841738464d4");
+      await expect(gone).rejects.toThrow(
+        "Mac mini has no sign-in to that account on github.com. Signed in: github.com.",
       );
       expect(sent("inf:sign-ins:forge-out")).toEqual([]);
     } finally {

@@ -9,7 +9,9 @@ import type { CollectAnswers } from "../../cards/PrototypeBody";
 import { RevisionNavigation } from "../../cards/RevisionNavigation";
 import type { StageRole } from "../../cards/SurfaceReveal";
 import { WorkingBeforeThread } from "../../cards/WorkingBeforeThread";
+import { PHONE_PLATE } from "../../design/cards/phoneCard";
 import { CARD_MAX_HEIGHT, cardFloor } from "../../design/cards/ResponseCard";
+import { usePhoneLayout } from "../../phone/phoneLayout";
 import { useCardKind } from "../../plugins/host";
 import { ConversationCard } from "../ConversationCard";
 import { scrollShownCard } from "../cardStage";
@@ -71,12 +73,14 @@ function CardSurface({
   thread: number;
   children: React.ReactNode;
 }) {
+  const phone = usePhoneLayout();
   return (
     <div
       data-card-surface=""
+      data-card-plate={phone ? "" : undefined}
       data-card-pair={beside ? "" : undefined}
       style={{
-        ...PAIR_SURFACE,
+        ...(phone ? { boxSizing: "border-box", ...PHONE_PLATE } : PAIR_SURFACE),
         display: "grid",
         gridTemplateColumns: beside ? `minmax(0, 1fr) ${thread}px` : "minmax(0, 1fr)",
         gridTemplateRows: "minmax(0, 1fr) auto",
@@ -101,7 +105,7 @@ function draftFromPastCard(text: string): void {
 /**
  * One stack entry's surface - a live card with its thread, a task record,
  * or a past card - for whichever role it has on the stage. Only the shown
- * entry is `active`: a prepared successor draws its body alone, and a
+ * entry is `active`: a prepared entry draws its body alone, and a
  * leaving drawing keeps its look, but neither can act.
  */
 export function EntrySurface({
@@ -229,6 +233,7 @@ export function EntrySurface({
         onInteraction={onInteraction}
         onPicture={onPicture}
         onDraft={draftFromPastCard}
+        threadBelow={view.home === "below"}
       />
     );
   }
@@ -334,6 +339,7 @@ export function EntrySurface({
   // control. It needs a stage under 720px: never in the window, whose minimum
   // is 960px, and always in the card overlay's narrow panel.
   const inPlace = view.home === "in-place";
+  const below = view.home === "below";
   // The card's one field (INF-924): above its choices, under one hairline,
   // while no thread is open beside it, and the foot of the thread column
   // once one is. The same draft either way; the focus follows the field.
@@ -412,6 +418,7 @@ export function EntrySurface({
           onBorn={born}
           onInteraction={onInteraction}
           inPlaceThread={inPlace}
+          threadBelow={below}
           // Wherever its field is drawn: under it, or at the thread's foot.
           pointAt={replyable && (beside || !view.chatFirst)}
           threadWorking={sign === "thread"}

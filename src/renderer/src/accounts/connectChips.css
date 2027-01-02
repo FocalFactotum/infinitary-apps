@@ -57,7 +57,7 @@
 }
 
 .fm-connect-chip-note {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   color: var(--fg-3);
 }
 
@@ -85,10 +85,8 @@
 }
 
 .fm-connect-label {
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
   color: var(--fg-3);
   margin-inline-end: 2px;
 }
@@ -113,7 +111,7 @@
 .fm-connect-account-dot {
   width: 7px;
   height: 7px;
-  border-radius: var(--radius-pill);
+  border-radius: 50%;
   background: var(--ok);
   box-shadow: 0 0 8px var(--accent-glow);
 }
@@ -247,13 +245,17 @@
 }
 
 .fm-sign-in-step-note {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
   color: var(--fg-3);
 }
 
-.fm-sign-in-url {
+/* This computer's own step is a plain block, with no gap between its lines. */
+.fm-sign-in-step-line > :is(.fm-code-step-error, .fm-sign-in-url) {
   margin-top: var(--space-2);
+}
+
+.fm-sign-in-url {
   padding: 6px 8px;
   font-family: var(--font-mono);
   font-size: var(--text-xs);

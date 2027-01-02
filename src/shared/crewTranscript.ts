@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { sentLineFields, sentPicturesSchema } from "./attachments.ts";
+import { FACT_GAP } from "./factGap.ts";
+import { secretMarksSchema } from "./hiddenSecrets";
 import * as m from "./i18n/messages.generated.ts";
 import { planItemStateSchema } from "./taskPlan";
 
@@ -50,6 +52,8 @@ export const crewResultTextSchema = z.object({
   text: z.string(),
   /** How many characters past the cut were left out. */
   cut: z.number().int().nonnegative(),
+  /** The secrets hidden in `text` (docs/private-details.md, "Hidden secrets"). */
+  hidden: secretMarksSchema.optional(),
 });
 export type CrewResultText = z.infer<typeof crewResultTextSchema>;
 
@@ -72,6 +76,8 @@ export const crewResultSchema = z.object({
   lines: z.number().int().nonnegative(),
   /** Its first line, cut at `CREW_CALL_TEXT_MAX`. */
   preview: z.string(),
+  /** The secrets hidden in `preview`. */
+  hidden: secretMarksSchema.optional(),
   error: z.boolean(),
   pictures: z.array(crewPictureRefSchema),
 });
@@ -80,6 +86,7 @@ export type CrewResult = z.infer<typeof crewResultSchema>;
 export const crewDiffLineSchema = z.object({
   kind: z.enum(["context", "removed", "added", "gap"]),
   text: z.string(),
+  hidden: secretMarksSchema.optional(),
 });
 export type CrewDiffLine = z.infer<typeof crewDiffLineSchema>;
 
@@ -96,7 +103,18 @@ export type CrewDiff = z.infer<typeof crewDiffSchema>;
 export const crewSenderSchema = z.enum(["captain", "firstmate", "app"]);
 export type CrewSender = z.infer<typeof crewSenderSchema>;
 
-const line = { id: z.string(), at: z.number() };
+/** The secrets hidden in a line's own texts, by the field that holds each. */
+export const crewLineHiddenSchema = z.object({
+  text: secretMarksSchema.optional(),
+  summary: secretMarksSchema.optional(),
+  title: secretMarksSchema.optional(),
+  target: secretMarksSchema.optional(),
+  reading: secretMarksSchema.optional(),
+  words: secretMarksSchema.optional(),
+});
+export type CrewLineHidden = z.infer<typeof crewLineHiddenSchema>;
+
+const line = { id: z.string(), at: z.number(), hidden: crewLineHiddenSchema.optional() };
 
 export const crewLineSchema = z.discriminatedUnion("kind", [
   /** The brief the crewmate ran from, folded to one line. */
@@ -144,7 +162,13 @@ export const crewLineSchema = z.discriminatedUnion("kind", [
     kind: z.literal("plan"),
     ...line,
     text: z.string(),
-    items: z.array(z.object({ label: z.string(), state: planItemStateSchema })),
+    items: z.array(
+      z.object({
+        label: z.string(),
+        state: planItemStateSchema,
+        hidden: secretMarksSchema.optional(),
+      }),
+    ),
   }),
   z.object({ kind: z.literal("report"), ...line, summary: z.string(), text: z.string() }),
   /** A card it put up; its id when the call named one. */
@@ -219,52 +243,6 @@ export const crewTranscriptReadSchema: z.ZodType<CrewTranscriptRead> = z.union([
   crewTranscriptHeldSchema,
 ]);
 
-/** Whether a read answered that the transcript its reader holds still stands. */
-export const transcriptHeld = (read: unknown): read is CrewTranscriptHeld =>
-  typeof read === "object" && read !== null && (read as { unchanged?: unknown }).unchanged === true;
-
-/** Whether a read answered with the lines from the first one that moved. */
-export const transcriptTail = (read: unknown): read is CrewTranscriptTail =>
-  typeof read === "object" &&
-  read !== null &&
-  typeof (read as { from?: unknown }).from === "number";
-
-/**
- * The transcript a tail stands for, applied to the one its reader holds;
- * null when it does not fit that one, such as a tail of another base, so
- * the reader reads the whole transcript again.
- */
-export function withTail(held: CrewTranscript, tail: CrewTranscriptTail): CrewTranscript | null {
-  const shift = tail.earlier - held.earlier;
-  if (
-    tail.taskId !== held.taskId ||
-    tail.base !== held.revision ||
-    shift < 0 ||
-    shift + tail.from > held.lines.length
-  )
-    return null;
-  return {
-    taskId: tail.taskId,
-    earlier: tail.earlier,
-    lines: [...held.lines.slice(shift, shift + tail.from), ...tail.lines],
-    revision: tail.revision,
-  };
-}
-
-/**
- * What a reader holds after a read that named `held`'s revision: `held`
- * itself when the answer says it still stands, the new transcript, or null
- * when a tail does not fit it.
- */
-export function transcriptAfter(
-  held: CrewTranscript,
-  read: CrewTranscriptRead,
-): CrewTranscript | null {
-  if (transcriptHeld(read)) return read.revision === held.revision ? held : null;
-  if (transcriptTail(read)) return withTail(held, read);
-  return read;
-}
-
 /** The transcript of a task no crewmate has a session for yet. */
 export const emptyTranscript = (taskId: string): CrewTranscript => ({
   taskId,
@@ -278,6 +256,8 @@ export const crewLiveSchema = z.object({
   taskId: z.string(),
   /** What it is writing now. */
   text: z.string(),
+  /** The secrets hidden in `text`. */
+  hidden: secretMarksSchema.optional(),
   /** When its running turn began; null while none runs. */
   since: z.number().nullable(),
 });
@@ -428,7 +408,7 @@ export const CREWMATE_WORDS = {
 /** A result's fold, as the line under its call reads it. */
 export function resultCountWords(result: CrewResult): string {
   const lines = `${result.lines} ${result.lines === 1 ? "line" : "lines"}`;
-  return result.error ? `Error · ${lines}` : lines;
+  return result.error ? `Error${FACT_GAP}${lines}` : lines;
 }
 
 /** A diff's summary, as the line under an edit reads it. */

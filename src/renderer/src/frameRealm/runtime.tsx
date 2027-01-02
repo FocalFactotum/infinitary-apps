@@ -25,6 +25,7 @@ import {
   frameView,
   noteStrayLetters,
 } from "./panelProps";
+import { followRowRest } from "./rowRest";
 
 /**
  * The frame realm's runtime (one plugin vehicle, Phase A item 4; captain's
@@ -69,6 +70,9 @@ export async function bootPanel(
   let why = "its module has no default export to draw";
   try {
     config = readPanelConfig(doc);
+    // The window presses its page ahead of the first state it pushes, so the
+    // module's own first lines may start sound, however busy the window is.
+    if (config.sound) await firstState(bridge);
     Panel = ((await load(config.module)) as { default?: unknown } | null)?.default;
   } catch (error) {
     console.warn("panel module did not load:", error);
@@ -80,7 +84,7 @@ export async function bootPanel(
     root.render(<PanelStoppedLine card={config?.card !== undefined} />);
     return;
   }
-  const props = framePanelProps(config, bridge);
+  const props = framePanelProps(config, bridge, undefined, followRowRest(doc, bridge));
   // A mouse click on a control marked with one of its commands names that
   // command's key at the bottom of the window.
   followKeyClicks(doc, bridge);

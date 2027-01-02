@@ -63,6 +63,7 @@ struct PhoneNoteEditor: View {
     /// a short excerpt, the comment and its buttons on one row.
     var compact = false
     let onQueue: (_ send: Bool) -> Void
+    let onCancel: () -> Void
     @State private var hint = false
 
     var body: some View {
@@ -103,7 +104,7 @@ struct PhoneNoteEditor: View {
         .background { shape.fill(PhoneTheme.raised).shadow(color: .black.opacity(0.35), radius: 12, y: 8) }
         .overlay { shape.strokeBorder(PhoneTheme.lineStrong) }
         .onKeyPress(.escape) {
-            if pick?.comment.isEmpty ?? true { pick = nil } else { hint = true }
+            if pick?.comment.isEmpty ?? true { onCancel() } else { hint = true }
             return .handled
         }
         .onAppear { focused.wrappedValue = true }
@@ -130,7 +131,7 @@ struct PhoneNoteEditor: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button(PhoneCardWords.noteCancel) { pick = nil }
+        Button(PhoneCardWords.noteCancel) { onCancel() }
             .buttonStyle(PhoneChoiceStyle(.secondary)).accessibilityIdentifier("note-cancel")
         Button(PhoneCardWords.queueNote) { onQueue(false) }
             .buttonStyle(PhoneChoiceStyle(.primary)).accessibilityIdentifier("note-queue")
@@ -177,7 +178,7 @@ struct PhoneQueuedNotes: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: PhoneTheme.space2) {
-            Text(PhoneCardWords.queuedNotes(notes.count)).font(PhoneFont.mono).foregroundStyle(PhoneTheme.accent)
+            Text(PhoneCardWords.queuedNotes(notes.count)).font(PhoneFont.caption).foregroundStyle(PhoneTheme.accent)
                 .accessibilityIdentifier("queued-notes-count")
             ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                 PhoneNoteRow(note: note, queued: true, commentLines: 2) { $0.lineLimit(1) } below: {

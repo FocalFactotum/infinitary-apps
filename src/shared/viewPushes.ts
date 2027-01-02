@@ -7,6 +7,7 @@ import type { PushChannel } from "./ipc";
  */
 export const VIEW_PUSHES: ReadonlySet<PushChannel> = new Set<PushChannel>([
   "inf:event",
+  "inf:firstmate:turn",
   "inf:cards",
   "inf:cards:thread",
   "inf:quota",
@@ -15,9 +16,12 @@ export const VIEW_PUSHES: ReadonlySet<PushChannel> = new Set<PushChannel>([
   "inf:tasks:delta",
   "inf:auth:prompt",
   "inf:auth:notice",
+  "inf:auth:flow",
   "inf:forges",
   "inf:integrations",
   "inf:sharing",
+  // Every device that controls the first mate shows a call that is on, and can end it.
+  "inf:call:now",
   // Settings -> Sharing lists the first mate's card links.
   "inf:card-links",
   "inf:browser:private-sites",
@@ -45,4 +49,6 @@ export const VIEW_PUSHES: ReadonlySet<PushChannel> = new Set<PushChannel>([
   // The captain's panels, drawn here from the first mate's own files.
   "inf:plugins:personal",
   "inf:plugins:db",
+  // A change a card's press started is made, but the first mate's disk did not confirm its save.
+  "inf:save:unconfirmed",
 ]);

@@ -43,7 +43,13 @@ type Recipient = {
 
 const PROTOBUF = "application/x-protobuf";
 
-/** Any pre-existing reporting choice belongs to the person or organization, not this receiver. */
+/**
+ * Any pre-existing reporting choice belongs to the person or organization,
+ * not this receiver. A choice to send Anthropic less is not one: under
+ * `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` the client still exports to
+ * the collector it is given, here on this computer, and sends nothing more
+ * out than without one (measured on 2.1.234 and 2.1.358).
+ */
 export function hasClaudeReporting(env: NodeJS.ProcessEnv): boolean {
   return Object.keys(env).some(
     (key) =>
@@ -51,7 +57,6 @@ export function hasClaudeReporting(env: NodeJS.ProcessEnv): boolean {
       (key.startsWith("OTEL_") ||
         key.startsWith("ANT_OTEL_") ||
         key === "CLAUDE_CODE_ENABLE_TELEMETRY" ||
-        key === "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" ||
         key === "BETA_TRACING_ENDPOINT" ||
         key === "ENABLE_BETA_TRACING_DETAILED" ||
         key === "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA" ||
@@ -112,6 +117,10 @@ export class ClaudeCostReports {
     if (this.server) return Promise.resolve(this.server);
     if (this.opening) return this.opening;
     const server = createServer((req, res) => void this.receive(req, res));
+    // Claude's client reuses its connection and never resends a batch after a reset. With an
+    // idle limit, a main-thread stall past it closes the connection before Node reads a batch
+    // already waiting on it. The last attachment's close ends every connection.
+    server.keepAliveTimeout = 0;
     this.opening = new Promise<Server>((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => {

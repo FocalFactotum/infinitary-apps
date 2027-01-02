@@ -2,6 +2,7 @@ import { COMPLETION_CARD_HEADINGS } from "@shared/cardHeadings";
 import { setCurrentLanguage } from "@shared/i18n/current";
 import { SOURCE_LANGUAGE } from "@shared/i18n/languages";
 import { describe, expect, it } from "vitest";
+import { inSeatCommands } from "../axi/appToolWords";
 import { languageCompletionHeadings } from "../prompts/captainLanguage";
 import { ABANDON, SAVE_AND_DEFER } from "../prompts/cardContract";
 import {
@@ -19,6 +20,7 @@ import {
   recommendedAnswers,
   steerNotAnswerRefusal,
   UNMARKED_SKIP_WORDS,
+  UNNAMED_FIELD_WORDS,
   unknownRelatedRefusal,
   unmarkedSkippableQuestions,
   unpairedCompareRefusal,
@@ -91,6 +93,23 @@ const DELIVERED_NOTE = [
   ),
   "<p>Want me to file that as a follow-up, or is FI3-62 the right place?</p>",
 ].join("");
+
+// #3161: the first mate's cards meet the same refusal a crewmate's do.
+it("refuses the first mate a discard marked as the way to say no", () => {
+  const card = decision({
+    taskId: "chart",
+    actions: [
+      { id: "go", label: "Finish the chart", default: true },
+      {
+        id: "no",
+        label: "Not now",
+        declines: true,
+        effect: { kind: "settle", mode: "discard" },
+      },
+    ],
+  });
+  expect(lintFirstmateCard(card, context())).toContain('"no" is marked declines');
+});
 
 describe("figure text at the emit boundary", () => {
   const figure = (width: number, size: number) =>
@@ -275,19 +294,21 @@ describe("lintCardShape (both boundaries)", () => {
       "<p>Paste the key.</p><INPUT TYPE='Password' name='key'>",
       '<p>Paste the key.</p><figure><script>const i=document.createElement("input");i.setAttribute("type","password");</script></figure>',
     ]) {
-      expect(lintCardShape(decision({ body })), body).toBe(PASSWORD_FIELD_REFUSAL);
+      expect(lintCardShape(decision({ body })), body).toBe(inSeatCommands(PASSWORD_FIELD_REFUSAL));
     }
     for (const body of [
       '<p>The form reads:</p><pre><code>&lt;input type="password" name="key"&gt;</code></pre>',
       "<p>Set <code>type='password'</code> on the field.</p>",
     ]) {
-      expect(lintCardShape(decision({ body })), body).not.toBe(PASSWORD_FIELD_REFUSAL);
+      expect(lintCardShape(decision({ body })), body).not.toBe(
+        inSeatCommands(PASSWORD_FIELD_REFUSAL),
+      );
     }
     expect(
       lintCardShape(
         decision({ body: '<p>Which password manager?</p><input type="text" name="manager">' }),
       ),
-    ).not.toBe(PASSWORD_FIELD_REFUSAL);
+    ).not.toBe(inSeatCommands(PASSWORD_FIELD_REFUSAL));
   });
 
   it("names an entity-escaped body as such, never as a shape problem (v2.0)", () => {
@@ -792,6 +813,36 @@ describe("lintCardShape (both boundaries)", () => {
   // INF-8777's approved plan: a named control is a question on every card,
   // so a body's shape never lets a question past these rules, and a
   // preview's own settings - a hidden field, a staged value - never meet them.
+  // Intent: outside request #3711. Words typed in a field with no name reach no one, and nothing
+  // follows them to the card's next version, so the check refuses the field on every card.
+  describe("a text field carries a name", () => {
+    const note = (body: string) =>
+      lintCardShape({ title: "Notes on the draft", body, actions: [] });
+
+    it.each([
+      ["a textarea", '<label>Notes<textarea rows="3"></textarea></label>', '<textarea rows="3">'],
+      ["an input of no type", '<input placeholder="City">', '<input placeholder="City">'],
+      ["an empty name", '<input type="text" name="">', '<input type="text" name="">'],
+      ["a field a script plays with", "<textarea></textarea><script>play()</script>", "<textarea>"],
+    ])("refuses %s, quoting its tag", (_, body, tag) => {
+      const refusal = note(`<p>Tell me more.</p>${body}`);
+      expect(refusal).toContain(`${tag} ${UNNAMED_FIELD_WORDS}`);
+      expect(refusal).toContain("give it a name");
+    });
+
+    it.each([
+      ["a named field", '<textarea name="notes"></textarea>'],
+      ["a field nobody types in", "<textarea readonly>npm run build</textarea><input disabled>"],
+      ["a control that takes no words", '<input type="checkbox"><input type="range">'],
+      ["a tag shown as words", "<pre>&lt;textarea&gt;&lt;/textarea&gt;</pre>"],
+      // INF-8777's approved plan: a preview's own settings stay unnamed when its script stages them.
+      ["a preview that stages it", '<input id="w"><script>inf.stage("width", 3)</script>'],
+      ["a preview with a hidden setting", '<input id="w"><input type="hidden" name="width">'],
+    ])("takes %s", (_, body) => {
+      expect(note(`<p>Tell me more.</p>${body}`)).toBeUndefined();
+    });
+  });
+
   describe("the question rules read every body shape (INF-8777)", () => {
     const LEAD = "<p>Settle how the plugin list shows.</p>";
     const SCRIPT = '<script>document.body.dataset.ready = "1";</script>';
@@ -1219,7 +1270,7 @@ describe("lintFirstmateCard", () => {
     });
     expect(lintFirstmateCard(build, closed)).toBe(closedTaskChoiceRefusal("36410f14"));
     expect(closedTaskChoiceRefusal("36410f14")).toMatch(
-      /create_task, with basis 36410f14.*without task_id.*basis 36410f14/,
+      /infinitary-task-axi create, with basis 36410f14.*without task_id.*basis 36410f14/,
     );
     expect(
       lintFirstmateCard(note({ taskId: "36410f14", reviewTaskId: "rv01" }), closed),
@@ -1365,7 +1416,7 @@ describe("lintFirstmateCard", () => {
     });
     const refusal = lintFirstmateCard(answer, ctx);
     expect(refusal).toBe(steerNotAnswerRefusal("t58", crew));
-    expect(refusal).toContain("emit_card with id card-t58-3");
+    expect(refusal).toContain("infinitary-card-axi emit with id card-t58-3");
     expect(refusal).toContain("expected_revision");
     expect(lintFirstmateCard(decision({ taskId: "t58" }), ctx)).toBe(
       steerNotAnswerRefusal("t58", crew),
@@ -1449,7 +1500,7 @@ describe("lintFirstmateCard", () => {
     expect(refusal).toMatch(
       /^task t58 already has its crewmate's card "PR 58 is ready" \(card-t58-3\) on screen\. When this card answers the message the captain typed to you, send it again with answering true: a line on that card does not answer that message\. Otherwise write on that card instead of a second one beside it: /,
     );
-    expect(refusal).toContain("emit_card with id card-t58-3");
+    expect(refusal).toContain("infinitary-card-axi emit with id card-t58-3");
   });
 
   it("v3.6: refuses a merge card while the task's own crewmate still owes its merge card (INF-2744)", () => {
@@ -1463,7 +1514,7 @@ describe("lintFirstmateCard", () => {
     // INF-2744: the words are the refusal's own owner's; the merge card is
     // still the crewmate's to emit.
     expect(lintFirstmateCard(merge, ctx)).toBe(crewmateOwesCompletionRefusal("t91"));
-    expect(crewmateOwesCompletionRefusal("t91")).toContain("steer_crewmate");
+    expect(crewmateOwesCompletionRefusal("t91")).toContain("infinitary-crew-axi steer");
     // Once the crewmate has emitted it, a settle refusal's ways out are a
     // legitimate Firstmate card on the same task.
     expect(lintFirstmateCard({ ...merge, taskId: "t92" }, ctx)).toBeUndefined();

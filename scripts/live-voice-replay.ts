@@ -59,7 +59,7 @@ import { claudeAsk } from "./live-voice/claudeJudge.ts";
 import { LOOKUP_CARDS } from "./live-voice/lookups.ts";
 import { calibrate, chatJudge, type Judge, modelJudge } from "./live-voice/judge.ts";
 import { JUDGE_CASES } from "./live-voice/judgeCases.ts";
-import { type PressRecord, type RequestRecord, scoreReplay, Verdicts } from "./live-voice/score.ts";
+import { cutShort, type PressRecord, type RequestRecord, scoreReplay, Verdicts } from "./live-voice/score.ts";
 import type { Voice } from "./live-voice/voice.ts";
 import { QUIET_MS, type Spoken, VoiceWords } from "./live-voice/words.ts";
 import { openModuleRunner } from "./moduleRunner.ts";
@@ -570,7 +570,7 @@ class Desk {
     if (!this.open.includes(id) && !this.aside.includes(id)) return undefined;
     const made = this.cards.get(id) ?? this.made(id);
     if (made) this.cards.set(id, made);
-    return made;
+    return made && this.aside.includes(id) ? { ...made, minimized: true } : made;
   }
 
   private made(id: string): Card | undefined {
@@ -852,7 +852,7 @@ async function holdCall(
   turnsLog: { lines: string[]; startedAt: number },
   first: boolean,
   notes: { card: string; chars: number }[],
-): Promise<RequestRecord[]> {
+): Promise<{ records: RequestRecord[]; cut: ReturnType<typeof cutShort> }> {
   const records: Spoken[] = [];
   const said = new VoiceWords(records);
   const desk = new Desk(script);
@@ -991,7 +991,7 @@ async function holdCall(
     {
       onGone: () => {},
       moves: true,
-      viewSwitch: true,
+      ...(flag("phone") ? { phone: true } : { viewSwitch: true }),
       held: true,
       turns: true,
       ids: true,
@@ -1092,12 +1092,15 @@ async function holdCall(
         say: request.say,
         ...(request.rest ? { rest: request.rest } : {}),
         route: routeFor(voice, request),
-        ...(request.press && routeFor(voice, request) === "press" ? { press: request.press } : {}),
+        ...(request.press && (routeFor(voice, request) === "press" || request.press.noChoice)
+          ? { press: request.press }
+          : {}),
         ...(request.lookup ? { lookup: request.lookup } : {}),
         ...(request.section && !voice.marks ? { section: request.section } : {}),
         ...(desk.front ? { front: desk.front } : {}),
         recalls: request.recalls,
         saidAgain: request.saidAgain,
+        name: request.name,
         spokenAt: 0,
         started: [],
         presses: [],
@@ -1141,7 +1144,7 @@ async function holdCall(
     await said.settle(judge);
     await judged.ask(records, judge);
   }
-  return records;
+  return { records, cut: cutShort(script.name, script.requests, records.length, ended) };
 }
 
 /** 24 kHz 16-bit mono speech as a WAV file. */
@@ -1255,6 +1258,8 @@ async function replay(name: string): Promise<void> {
   const judged = new Verdicts();
   const problems: string[] = [];
   const notes: { card: string; chars: number }[] = [];
+  /** Requests a call ended before, so two runs compare on the requests both asked. */
+  const unspoken: { call: string; say: string }[] = [];
   const models = modelsFor(voice, log, usage, problems);
   let testCall: unknown;
   try {
@@ -1264,9 +1269,12 @@ async function replay(name: string): Promise<void> {
       for (const script of calls) {
         transcript.push(`\n== ${script.name}`);
         try {
-          records.push(
-            ...(await holdCall(voice, models, script, transcript, usage, judged, turnsLog, script === calls[0], notes)),
-          );
+          const held = await holdCall(voice, models, script, transcript, usage, judged, turnsLog, script === calls[0], notes);
+          records.push(...held.records);
+          if (held.cut) {
+            problems.push(held.cut.problem);
+            unspoken.push(...held.cut.unspoken.map((say) => ({ call: script.name, say })));
+          }
         } catch (error) {
           problems.push(`${script.name}: ${error instanceof Error ? error.message : "failed"}`);
         }
@@ -1275,7 +1283,7 @@ async function replay(name: string): Promise<void> {
     problems.push(error instanceof Error ? error.message : "failed");
   }
   const scored = scoreReplay(records, judged);
-  const score = { voice: name, style: styleName, speaker: speaker ?? null, testCall, problems, sectionMoves: !flag("no-sections"), ...scored, notes, usage, records };
+  const score = { voice: name, style: styleName, speaker: speaker ?? null, testCall, problems, unspoken, sectionMoves: !flag("no-sections"), ...scored, notes, usage, records };
   const write = (kind: string, text: string) =>
     writeFileSync(join(out, `${name}.${kind}`), withoutKeys(text));
   write("score.json", `${JSON.stringify(score, null, 2)}\n`);

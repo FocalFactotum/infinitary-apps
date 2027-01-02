@@ -1,5 +1,7 @@
-import { fencedSpans, fenceReminder } from "@shared/outsideData";
+import { fencedSpans, fenceReminder, GOOGLE_DATA_FENCE } from "@shared/outsideData";
 import { EARLIER_DELETED_NOTES } from "@shared/savedOutsideData";
+import { X_DATA_FENCE } from "@shared/x";
+import { READER_DATA_LABEL } from "../orchestrator/readerData";
 
 /**
  * Replacing the words from outside a saved record holds, once they are due
@@ -17,7 +19,11 @@ import { EARLIER_DELETED_NOTES } from "@shared/savedOutsideData";
  * earlier pass cleaned stays as it is (`JsonLineScrub.cleaned`).
  */
 
-/** Whether a label's words read at `at` are due to go; `words` are a whole fenced span's own. */
+/**
+ * Whether a label's words read at `at` are due to go; `words` are a fenced
+ * span's own, or all that stands before a closing mark whose opening was cut
+ * off. An answer with no marks (`LegacyCalls`) comes without them.
+ */
 export type DueSpan = (label: string, at: number, words?: string) => boolean;
 
 export type ScrubRule = {
@@ -48,6 +54,24 @@ export function fenceMarks(rule: ScrubRule): string[] {
 }
 
 /**
+ * The labels whose words leave once their days pass, by which the app's
+ * database finds rows holding any: an integration that keeps words
+ * (`keptOutsideKinds`) keeps them under one of these.
+ */
+export const KEPT_LABELS = [GOOGLE_DATA_FENCE, X_DATA_FENCE] as const;
+
+/**
+ * Whether a column's text may hold a mark, an opening or a closing one, of
+ * a label whose words leave: the record also marks thousands of texts whose
+ * words stay. A partial index repeats it as its filter, and SQLite uses such
+ * an index only for a query holding that same term.
+ */
+export function outsideMarkIn(column: string): string {
+  // i18n-exempt: SQL, never shown to a person
+  return `(${KEPT_LABELS.map((label) => `instr(${column}, '${label} fence=') > 0`).join(" OR ")})`;
+}
+
+/**
  * The calls that fetched a label's words before they were fenced: any
  * integration name or id the label's integrations answered to, lowercased.
  */
@@ -68,6 +92,14 @@ const COMMAND_CALL = /infinitary-integrations-axi\s+call\s+(?:'([^']*)'|"([^"]*)
 /** What one rewrite did: the text after it, and how many spans and results it replaced. */
 export type Scrubbed<T> = { value: T; replaced: number };
 
+/** A saved row's value with what is due in it replaced, words whose opening mark was cut off dated `at`. */
+export type RowScrub = <T>(value: T, at: number) => Scrubbed<T>;
+
+/** How a store's rows are written again by `rule` (`scrubValue`). */
+export function rowScrub(rule: ScrubRule): RowScrub {
+  return <T>(value: T, at: number) => scrubValue(value, rule, at) as Scrubbed<T>;
+}
+
 /**
  * The text with every due span replaced by its label's note. A closing mark
  * whose opening the text does not hold - the answer was cut before it -
@@ -85,7 +117,7 @@ export function scrubText(text: string, rule: ScrubRule, cutAt: number): Scrubbe
     const [mark, label = "", value = ""] = found;
     cut = { label, value, end: found.index + mark.length };
   }
-  if (cut && rule.due(cut.label, cutAt)) {
+  if (cut && rule.due(cut.label, cutAt, text.slice(0, cut.end))) {
     out = rule.note(cut.label);
     from = afterReminder(text, cut.end, cut.label, cut.value);
     replaced += 1;
@@ -101,22 +133,29 @@ export function scrubText(text: string, rule: ScrubRule, cutAt: number): Scrubbe
   return { value: out + text.slice(from), replaced };
 }
 
+const inConversationOnly = (label: string) =>
+  `[${label} words from outside, kept only in the crewmate's conversation]`;
+
 /**
  * The text with every fenced span replaced, whatever its kind or age, for a
- * copy of a crewmate's steer that keeps none: its timeline line, and the
- * first mate's notice of news a parked task got (docs/automation.md, "A rule
- * that ends a hold"). The words stay only in the crewmate's conversation,
- * which the pass cleans.
+ * copy of a crewmate's steer that keeps none: the first mate's notice of news
+ * a parked task got (docs/automation.md, "A rule that ends a hold"). The
+ * words stay only in the crewmate's conversation, which the pass cleans.
  */
 export function withoutOutsideWords(text: string, at: number): string {
-  return scrubText(
-    text,
-    {
-      due: () => true,
-      note: (label) => `[${label} words from outside, kept only in the crewmate's conversation]`,
-    },
-    at,
-  ).value;
+  return scrubText(text, { due: () => true, note: inConversationOnly }, at).value;
+}
+
+/**
+ * A crewmate's steer as its timeline line keeps it (`TaskTurns.recordSteer`):
+ * each fenced span replaced as `withoutOutsideWords` does, but an unsafe data
+ * reader's, which stays between its marks. The record holds those words
+ * already, on the card or report they came from, and no pass ends them, and
+ * the person's Crewmate tab and Activity read this line.
+ */
+export function recordedSteerText(text: string, at: number): string {
+  const due = (label: string) => label !== READER_DATA_LABEL;
+  return scrubText(text, { due, note: inConversationOnly }, at).value;
 }
 
 /** Before the line that names a whole answer's fence, when it leads the opening mark. */

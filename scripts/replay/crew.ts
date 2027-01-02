@@ -24,7 +24,7 @@ import {
   normalizeWording,
 } from "./recording.ts";
 import type { RecordedSteer } from "./timeline.ts";
-import { recordedActions, recordedQuestions, syncCardId } from "./translation.ts";
+import { recordedActions, recordedAsking, recordedQuestions, syncCardId } from "./translation.ts";
 
 /** The answer a recorded revision without one is replayed with. */
 const RECORDED_REVISION_ANSWER = "(recorded before a revision carried its answer)";
@@ -174,6 +174,10 @@ export class CrewPlayback {
       setTimeout(() => {
         void (async () => {
           try {
+            // Every session says when a request begins, which is what tells the
+            // host its conversation now holds the folders a turn named; without
+            // it each later turn would name them again and match no recorded input.
+            for (const listener of state.listeners) listener({ type: "request_started" });
             const first = this.answering(state, text);
             // Words the recording holds no answer to from here - a close a
             // recording from before FI3-435 never saw, a nudge it never saw,
@@ -337,6 +341,7 @@ export class CrewPlayback {
               // its finish sorts as an answer still up (INF-8358).
               ...(args.answering === true ? { answering: true } : {}),
               ...(parts ? { planParts: parts } : {}),
+              ...(recordedAsking(args) ? { asking: true } : {}),
               // A revision recorded before revisions carried an answer stands
               // in with one, or today's host refuses it while the captain waits.
               reply: text("reply") || RECORDED_REVISION_ANSWER,

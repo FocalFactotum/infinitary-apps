@@ -26,6 +26,7 @@ import {
   ANNOTATION_WORDS,
 } from "../fixtures/cardAnnotations";
 import { cardBody, cardBodyElement } from "./frames";
+import { keepHighlights } from "./highlights";
 import { launchApp } from "./launch";
 import { type Rect, within } from "./layout";
 import { readInMain } from "./mainProcess";
@@ -51,6 +52,7 @@ import {
   cardReply,
   cardThread,
   clickInBody,
+  crewCardReady,
   pager,
   showCard,
   shownCard,
@@ -88,6 +90,7 @@ for (const author of ["crewmate", "firstmate"] as const) {
           : ANNOTATION_FIRSTMATE_PROMPT,
       );
       await pressKey(prompt, "Enter");
+      if (author === "crewmate") await crewCardReady(a.page, ANNOTATION_TITLE);
       await expect(shownCard(a.page, ANNOTATION_TITLE)).toBeVisible();
       const frame = cardBody(a.page, ANNOTATION_TITLE),
         body = frame.locator("body");
@@ -113,12 +116,16 @@ for (const author of ["crewmate", "firstmate"] as const) {
       // Point at turns off once it has picked a part; the pick stays open.
       await expect(pointAt).toHaveAttribute("aria-pressed", "false");
       await pressKey(comment, "Enter");
+      // A closed note hands focus back to Point at on a later frame, which would take it from
+      // the next step: each step after a closed note waits for that first.
+      await untilFocused(pointAt);
       await expect(a.page.getByText(queuedNotesWords(1), { exact: true })).toBeVisible();
       await expect(a.page.getByText(EMPTY_NOTE, { exact: true })).toBeVisible();
       // Edit and remove are queue operations, not sends.
       await a.page.getByRole("button", { name: NOTE_EDIT, exact: true }).click();
       await comment.fill(ANNOTATION_COMMENT);
       await pressKey(comment, "Enter");
+      await untilFocused(pointAt);
       await a.page.getByRole("button", { name: NOTE_REMOVE, exact: true }).click();
       await expect(a.page.getByText(queuedNotesWords(1), { exact: true })).toHaveCount(0);
       // Pointer picking reopens the same host popover; controls keep their own meaning.
@@ -132,6 +139,7 @@ for (const author of ["crewmate", "firstmate"] as const) {
       await expect(pop).toBeVisible();
       await expect(pointAt).toHaveAttribute("aria-pressed", "false");
       await pressKey(comment, "Enter");
+      await untilFocused(pointAt);
       // A browser Selection is the real range input to the bridge, including inline text.
       const selectWords = async () => {
         await focusOn(body);
@@ -169,6 +177,7 @@ for (const author of ["crewmate", "firstmate"] as const) {
       await expect(pointAt).toHaveAttribute("aria-pressed", "false");
       await pressKey(comment, "Escape");
       await expect(pop).toHaveCount(0);
+      await untilFocused(pointAt);
       await expect(shownCard(a.page, ANNOTATION_TITLE)).toBeVisible();
       // Tab enters the optional comment; Enter queues as-is. Removing it is not a send.
       await selectWords();
@@ -176,6 +185,7 @@ for (const author of ["crewmate", "firstmate"] as const) {
       await pressKey(body, "Tab");
       await untilFocused(comment);
       await pressKey(comment, "Enter");
+      await untilFocused(pointAt);
       await expect(a.page.getByText(queuedNotesWords(2), { exact: true })).toBeVisible();
       expect(readings).toHaveLength(0);
       await a.page.getByRole("button", { name: NOTE_REMOVE, exact: true }).nth(1).click();
@@ -281,6 +291,7 @@ for (const author of ["crewmate", "firstmate"] as const) {
       await pressKey(comment, "Escape");
       await expect(comment).toHaveValue(ANNOTATION_COMMENT);
       await pressKey(comment, "Enter");
+      await untilFocused(pointAt);
       await expect(a.page.getByText(queuedNotesWords(2), { exact: true })).toBeVisible();
       expect(await frame.locator("p").first().getAttribute("data-inf-point-queued")).toBeNull();
       expect(
@@ -314,24 +325,11 @@ for (const author of ["crewmate", "firstmate"] as const) {
       const said = thread.locator(`[data-thread-message="${author}"]`);
       await expect(said).toBeVisible();
       await expect(said).toContainText(ANNOTATION_ACK);
+      const highlighted = await keepHighlights(cardBody(a.page, ANNOTATION_TITLE));
       await thread.getByRole("button", { name: new RegExp(`^${POINTED_AT} text`) }).click();
-      expect(
-        await cardBody(a.page, ANNOTATION_TITLE)
-          .locator("p")
-          .first()
-          .getAttribute("data-inf-revision-highlight"),
-      ).toBeNull();
-      await expect
-        .poll(() =>
-          cardBody(a.page, ANNOTATION_TITLE)
-            .locator("body")
-            .evaluate(() =>
-              Array.from(CSS.highlights.get("inf-point-reveal") ?? []).map((range) =>
-                range.toString(),
-              ),
-            ),
-        )
-        .toEqual([ANNOTATION_RANGE]);
+      await expect.poll(highlighted.words).toEqual([ANNOTATION_RANGE]);
+      // The words alone light up, never the paragraph around them.
+      await expect(highlighted.place).toHaveCount(0);
       // The popover's modified Enter sends a range across two parts with no comment.
       await focusOn(cardBodyElement(a.page, ANNOTATION_TITLE));
       const paragraphs = cardBody(a.page, ANNOTATION_TITLE).locator("p");
@@ -446,6 +444,9 @@ test("the crewmate receives marks made by pointer and by keys, one marked pictur
     await typeInto(comment, BOX_COMMENT);
     await pressKey(comment, "Enter");
     await expect(pop).toHaveCount(0);
+    // A closed note hands focus back to Point at on a later frame, which would take it from
+    // the next step: each step after a closed note waits for that first.
+    await untilFocused(pointAt);
     await expect(marks).toHaveAttribute("data-picture-marks", "1");
     await pointAt.click();
     await viewer.locator('[data-viewer-tool="line"]').click();
@@ -462,6 +463,7 @@ test("the crewmate receives marks made by pointer and by keys, one marked pictur
     await typeInto(comment, LINE_COMMENT);
     await pressKey(comment, "Enter");
     await expect(marks).toHaveAttribute("data-picture-marks", "1 2");
+    await untilFocused(pointAt);
     await page.keyboard.press("Escape");
     await expect(viewer).toHaveCount(0);
 
@@ -480,6 +482,7 @@ test("the crewmate receives marks made by pointer and by keys, one marked pictur
     await pressKey(comment, "Enter");
     // The third mark is the drawing's first: the other two are on their own picture.
     await expect(marks).toHaveAttribute("data-picture-marks", "3");
+    await untilFocused(pointAt);
     await page.keyboard.press("Escape");
     await expect(viewer).toHaveCount(0);
 
@@ -608,6 +611,9 @@ test("a button pressed by key carries the queued notes, the marked picture and a
     await expect(pop).toBeVisible();
     await typeInto(comment, BOX_COMMENT);
     await pressKey(comment, "Enter");
+    // A closed note hands focus back to Point at on a later frame, which would take it from
+    // the next step: each step after a closed note waits for that first.
+    await untilFocused(pointAt);
     await page.keyboard.press("Escape");
     await expect(viewer).toHaveCount(0);
 
@@ -618,6 +624,9 @@ test("a button pressed by key carries the queued notes, the marked picture and a
     await expect(pop).toBeVisible();
     await typeInto(comment, KEYS_COMMENT);
     await pressKey(comment, "Enter");
+    await untilFocused(
+      shownCard(page, title).getByRole("button", { name: new RegExp(`^${POINT_AT}`) }),
+    );
     await expect(page.getByText(queuedNotesWords(2), { exact: true })).toBeVisible();
 
     // A pasted picture joins them; Got it stays lit, and the line names all three.
@@ -677,6 +686,7 @@ test("words picked by keys in visual mode reach the crewmate as an exact range",
     const prompt = promptInput(a.page);
     await prompt.fill(`${SPAWN_PROMPT_MARKER} ${ANNOTATION_CREW_PROMPT}`);
     await pressKey(prompt, "Enter");
+    await crewCardReady(a.page, ANNOTATION_TITLE);
     const card = shownCard(a.page, ANNOTATION_TITLE);
     await expect(card).toBeVisible();
     const frame = cardBody(a.page, ANNOTATION_TITLE);

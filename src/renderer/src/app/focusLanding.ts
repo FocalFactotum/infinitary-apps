@@ -1,8 +1,10 @@
 import type { KeyPress } from "@shared/keyboard";
 import { handleFrameCursorKey } from "../cards/cardVisual";
 import { isCardOverlayPage } from "../overlay/overlayPage";
+import { phoneLayoutNow } from "../phone/phoneLayout";
 import { available, type Landing } from "./focusRecovery";
 import { typingTarget } from "./notTypingKeys";
+import { pressUnderWay } from "./pressLedger";
 import { enterCard } from "./regions";
 import { useShellStore } from "./store";
 
@@ -95,8 +97,9 @@ export function typingWhereFocusRested(): boolean {
 
 export function landLostFocus(): void {
   // In the card overlay's page focus lands on the shown card, typing or
-  // not; once no card is left it lands in the overlay's message box, which
-  // keeps the panel up while it holds words (docs/card-overlay.md).
+  // not; once no card is left and none waits on its press, it lands in the
+  // overlay's message box, which keeps the panel up while it holds words
+  // (docs/card-overlay.md).
   const overlay = isCardOverlayPage();
   // By its name, never its label, which reads in the app's language.
   const prompt = document.querySelector<HTMLElement>('[name="task-prompt"]');
@@ -105,7 +108,10 @@ export function landLostFocus(): void {
     waitingForCard = false;
     return;
   }
-  if (restedTyping && !overlay) {
+  // Focus in the message box raises a phone's keyboard over what the person reads, so there
+  // only their own tap or key puts it in the box (docs/browser-door.md, "On a phone's screen").
+  const phone = phoneLayoutNow();
+  if (restedTyping && !overlay && !phone) {
     waitingForCard = false;
     prompt?.focus({ preventScroll: true });
     return;
@@ -117,9 +123,11 @@ export function landLostFocus(): void {
     enterCard(card);
     return;
   }
-  // The shown card is drawn but not ready: hold focus on the stage, out of
-  // every field, and land on the card when it is (`waiting`).
-  if (card && area) {
+  // The shown card is drawn but not ready, or the overlay's last card waits on
+  // its press, which a refusal may still answer here: hold focus on the stage, out of every
+  // field, and land when that is over (`waiting`).
+  const pressed = overlay && pressUnderWay(useShellStore.getState());
+  if ((card || pressed) && area) {
     if (document.activeElement !== area) area.focus({ preventScroll: true });
     waitingForCard = true;
     return;
@@ -127,7 +135,7 @@ export function landLostFocus(): void {
   // No card left, as when a key closed the last one: the main message, so
   // the words typed next reach it.
   waitingForCard = false;
-  prompt?.focus({ preventScroll: true });
+  (phone ? area : prompt)?.focus({ preventScroll: true });
 }
 
 export function focusLanding(): Landing & { stop: () => void } {

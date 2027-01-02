@@ -33,6 +33,8 @@ export const heldSchema = z.object({
    * Saved, since after a restart nothing the app keeps leads to a group that lived through it.
    */
   owned: z.literal(true).optional(),
+  /** It holds room for a task's open container (`holdRoom`), so its group runs no command. */
+  container: z.literal(true).optional(),
 });
 export type Held = z.infer<typeof heldSchema>;
 
@@ -107,8 +109,9 @@ export type LoadCancel = {
 };
 /**
  * What a run's wrapper prints when its program ends: the declaration beside the
- * most memory its programs held together in any of the line's readings, absent
- * when no reading measured it (`peakFootprint` says which count it is). `ended` is false while processes of its group still run.
+ * most memory its programs held together in any of the line's readings, or by
+ * Windows' own count of the run's job, which needs no reading (`readings` may be
+ * 0); absent when neither measured it (`peakFootprint` and `peakCommitted` say which count it is). `ended` is false while processes of its group still run.
  * `cancelled` says its task's cancel ended the run while its program still ran: on
  * Windows the cancel ends that program with status 143, which Git Bash reads as 0
  * for one of its own programs, so the wrapper learns the cancel from here.
@@ -118,6 +121,8 @@ export type LoadPeak = {
   demand: LoadDemand;
   peakBytes?: number;
   peakFootprint?: true;
+  /** The peak is committed memory (`peakCommittedSchema`), and Windows counts it even with no reading. */
+  peakCommitted?: true;
   readings: number;
   ended: boolean;
   cancelled?: true;
@@ -133,8 +138,20 @@ const CANCEL_POLL_MS = 100;
 // i18n-exempt: the cancelled run's journal and release reason, never shown in the window
 export const CANCELLED_WHY = "its task cancelled it";
 
-/** A running hold's highest reading, whether it is a footprint, how many readings measured it, and those sorted. */
-export type RunPeak = { bytes: number; footprint?: true; readings: number; reads: number[] };
+/** A running hold's highest reading, whether it is a footprint or committed memory, how many readings measured it, and those sorted. */
+export type RunPeak = {
+  bytes: number;
+  footprint?: true;
+  committed?: true;
+  readings: number;
+  reads: number[];
+};
+
+/** A run's peak as its wrapper, journal entries and ended record carry it. */
+export type PeakFields = Pick<
+  LoadPeak,
+  "peakBytes" | "peakFootprint" | "peakCommitted" | "readings"
+>;
 
 /**
  * What the line's run calls (cancel, peak, receipt) read and change of it.
@@ -145,6 +162,8 @@ export type LoadRunHost = {
   now: () => number;
   held: () => Held[];
   commit: (next: Held[], why?: string, keep?: boolean, ending?: LoadEnding) => void;
+  /** Resolves once every change so far is on the disk; rejects when the disk refuses one. */
+  landed: () => Promise<void>;
   processes: () => Promise<ProcessReading[] | null>;
   rowsFor: (pid: number) => Promise<ProcessReading[] | null>;
   /** Whether the hold's group still exists, as far as the line may ask (`LoadLine.groupLives`). */
@@ -155,6 +174,8 @@ export type LoadRunHost = {
   cancelling: Map<string, boolean>;
   left: Map<string, string>;
   peaks: Map<string, RunPeak>;
+  /** The most memory the hold's Windows job had committed, by the system's own count; undefined elsewhere. */
+  jobPeak: (held: Held) => number | undefined;
   verified: Map<string, number>;
   leftRuns: () => (LoadPeak & {
     taskId: string;
@@ -222,6 +243,7 @@ export class LoadRunCalls {
         this.host.commit(
           this.host.held().map((each) => (each.id === hold ? { ...each, over: true } : each)),
         );
+        await this.host.landed();
       } catch {
         // A line that cannot save, as on a full disk, must still let its task stop the run.
       }
@@ -248,6 +270,7 @@ export class LoadRunCalls {
           CANCELLED_WHY,
           false,
         );
+      await this.host.landed();
     } finally {
       this.host.cancelling.delete(hold);
     }
@@ -276,6 +299,7 @@ export class LoadRunCalls {
       this.host.check();
       if (gone && this.host.held().some((each) => each.id === held.id))
         this.host.commit(this.host.held().filter((each) => each.id !== held.id));
+      await this.host.landed();
       const current = this.host.held().find((each) => each.id === held.id);
       if (current)
         return {
@@ -304,23 +328,33 @@ export class LoadRunCalls {
       readings: run.readings,
       ...(run.peakBytes === undefined ? {} : { peakBytes: run.peakBytes }),
       ...(run.peakFootprint ? { peakFootprint: true } : {}),
+      ...(run.peakCommitted ? { peakCommitted: true } : {}),
       ended: true,
       ...(run.cancelled ? { cancelled: true as const } : {}),
     };
   }
 
-  private peakOf(held: Held): Pick<LoadPeak, "peakBytes" | "peakFootprint" | "readings"> {
+  private peakOf(held: Held): PeakFields {
     const peak = this.host.peaks.get(held.id);
+    // Two readings can miss a run's highest moment, or the whole of a short run; Windows' count misses neither.
+    const counted = this.host.jobPeak(held);
+    if (counted !== undefined && (!peak || peak.committed))
+      return {
+        peakBytes: Math.max(counted, peak?.bytes ?? 0),
+        peakCommitted: true,
+        readings: peak?.readings ?? 0,
+      };
     if (!peak) return { readings: 0 };
     return {
       peakBytes: peak.bytes,
       ...(peak.footprint ? { peakFootprint: true } : {}),
+      ...(peak.committed ? { peakCommitted: true } : {}),
       readings: peak.readings,
     };
   }
 
   /** A running hold's peak for its journal entries; a waiting hold has none. */
-  peakFields(held: Held): Partial<Pick<LoadPeak, "peakBytes" | "peakFootprint" | "readings">> {
+  peakFields(held: Held): Partial<PeakFields> {
     return held.state === "running" ? this.peakOf(held) : {};
   }
 
@@ -373,7 +407,7 @@ export class LoadRunCalls {
   /**
    * Saves each running hold's launch that this table shows (`tableLaunch`),
    * as a receipt does, from the earliest birth `after` gives it, none for a
-   * hold that can take none; a failed save verifies nothing.
+   * hold that can take none.
    */
   tableLaunches(rows: readonly ProcessReading[], after: (held: Held) => number | undefined): void {
     const found = new Map<string, Launch>();
@@ -429,6 +463,7 @@ export class LoadRunCalls {
     if (held.launch) {
       if (held.launch.pid !== input.payload || held.launch.started !== input.started)
         throw new Error("This hold already verified a different launch.");
+      await this.host.landed();
       return;
     }
     // Save before acknowledgment. A lost answer can repeat this exact receipt,
@@ -442,6 +477,8 @@ export class LoadRunCalls {
             : row,
         ),
     );
-    this.host.verified.set(held.id, this.host.now());
+    await this.host.landed();
+    if (this.host.held().some((row) => row.id === held.id))
+      this.host.verified.set(held.id, this.host.now());
   }
 }

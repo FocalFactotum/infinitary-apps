@@ -1,7 +1,10 @@
+import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { type HomeConnection, startConnection } from "@core/connection/connection";
 import { JoinedHome } from "@core/devices/joinedHome";
 import { DevicePairing } from "@core/devices/pairing";
+import { SaveUnconfirmed } from "@core/dispatcher/onceOnDisk";
+import type { WebContents } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import {
   answerInOwnWords,
@@ -46,6 +49,7 @@ describe("the window on the first mate's own computer", () => {
     });
     let connection: HomeConnection | null = null;
     const made = new Shell({
+      resourcesDir: ".",
       joined: new JoinedHome(join(scratchDir("infinitary-shell-door-"), "joined"), () => {}),
       startCore: async () => own.core,
       startConnection: (core) => {
@@ -175,6 +179,20 @@ describe("the window on the first mate's own computer", () => {
     expect(pushed(at.pushes, "inf:models:changed")).toBe(1);
   });
 
+  // INF-19703's review: a change made while the disk refuses reached the window as a refusal,
+  // so a sent message went back in the box.
+  it("answers a change the disk did not confirm as made, and tells the window, over the door and directly", async () => {
+    for (const direct of [false, true]) {
+      const at = homeShell(direct ? { link: standInLink().link, readyMs: 20 } : {});
+      at.own.dispatch.mockImplementation(async () => {
+        throw new SaveUnconfirmed({ text: "" }, new Error("EIO: i/o error, fsync"));
+      });
+      await at.shell.start();
+      expect(await at.shell.dispatch("inf:converse", ["Keep Friday free."])).toEqual({ text: "" });
+      expect(pushed(at.pushes, "inf:save:unconfirmed")).toBe(1);
+    }
+  });
+
   it("asks directly, and reads everything again, once the door refuses the window", async () => {
     const { link, heard } = standInLink();
     const at = homeShell({ link, readyMs: 1_000 });
@@ -230,6 +248,35 @@ describe("the window on the first mate's own computer", () => {
     });
     heard.options?.onCaughtUp?.("reload");
     expect(at.shell.thisMac()).toEqual({ role: "home", left: null, caughtUp: 1, linkBack: 2 });
+  });
+
+  // INF-24418: the first mate forgets what a window holds when its connection drops, so the
+  // window says it again at each welcome.
+  it("says again what waits in its reply fields when its link comes back", async () => {
+    const { link, heard } = standInLink();
+    const said: unknown[] = [];
+    const at = homeShell({
+      link: (options) => ({
+        ...link(options),
+        invoke: async (channel, args) => {
+          if (channel === "inf:cards:waiting") said.push(args);
+          return undefined as never;
+        },
+      }),
+      readyMs: 1_000,
+    });
+    const starting = at.shell.start();
+    await expect.poll(() => heard.options !== null).toBe(true);
+    heard.welcomed = true;
+    heard.options?.onCaughtUp?.("reload");
+    await starting;
+    expect(said).toEqual([]);
+
+    const page = { page: "page-1", cards: [{ card: "card-1", pictures: 1, files: 0 }] };
+    at.shell.filesWaiting.say(new EventEmitter() as unknown as WebContents, page);
+    await expect.poll(() => said).toEqual([[[page]]]);
+    heard.options?.onCaughtUp?.("replay");
+    await expect.poll(() => said).toEqual([[[page]], [[page]]]);
   });
 
   // INF-7038's approved plan, Part 2, with the captain's answers: the phone stays quiet while

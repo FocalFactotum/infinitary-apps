@@ -19,8 +19,8 @@
  */
 
 /**
- * The label Gmail, Calendar, Drive, Docs and Sheets answers and event summaries reach every
- * agent under (INF-951): anyone can write a message, an invitation or a shared file, so
+ * The label Gmail, Calendar, Drive, Docs, Sheets and Google Chat answers and event summaries
+ * reach every agent under (INF-951): anyone can write a message, an invitation or a shared file, so
  * its words sit between marks they could not forge, as data from outside
  * (docs/integrations.md, "Data from outside").
  */
@@ -115,6 +115,37 @@ export function fencedSpans(text: string): FencedSpan[] {
     opening.lastIndex = end;
   }
   return spans;
+}
+
+/** What the app says up to where a place's words stood, ended as a sentence of its own. */
+export function appWords(before: string): string {
+  const own = before.replace(/[:.]?\s*$/, "");
+  // i18n-exempt: words served to the crew, which stay English
+  return own ? `${own}.` : "It answered with an error.";
+}
+
+/**
+ * The text with every span left out and the reminders with them, for a
+ * record or a screen that keeps no words from outside: what the app wrote
+ * around a place's words still says what happened.
+ */
+export function spansLeftOut(text: string): string {
+  const spans = fencedSpans(text);
+  if (spans.length === 0) return text;
+  let left = "";
+  let from = 0;
+  for (const span of spans) {
+    left = appWords(left + withoutReminders(text.slice(from, span.start), span));
+    from = span.end;
+  }
+  return `${left}${spans.reduce(withoutReminders, text.slice(from))}`.trimEnd();
+}
+
+/** Each reminder goes with the line it stood on, so what the app wrote below it moves up. */
+function withoutReminders(text: string, { label, value }: FencedSpan): string {
+  return [fenceReminder(label, value), fencedListReminder(label)]
+    .flatMap((reminder) => [`\n${reminder}`, reminder])
+    .reduce((left, reminder) => left.split(reminder).join(""), text);
 }
 
 const ESCAPED = /[.*+?^${}()|[\]\\]/g;

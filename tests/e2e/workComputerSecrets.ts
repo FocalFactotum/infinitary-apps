@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { type ElectronApplication, expect } from "@playwright/test";
+import { type ElectronApplication, expect, type Page } from "@playwright/test";
 import { joinHome } from "../../src/core/helper/join";
 import { captainTurn, renderWake } from "../../src/core/orchestrator/wakes";
 import { catalogRefreshesSettled } from "../../src/core/pi/modelRuntime";
@@ -68,8 +68,24 @@ export function projectWithOrigin(files: Record<string, string> = {}): string {
   return website;
 }
 
-/** A Grok key, the crew's one account, in an app's data folder: its model answers at the stand-in. */
-function seedGrokKey(dir: string): void {
+/** Adds a small project named `name` in an app, as the captain adds a folder; answers its registered id. */
+export async function adoptProject(page: Page, name: string): Promise<string> {
+  const { repo } = await page.evaluate(
+    (input) => window.infinitary.repos.setup({ kind: "adopt", ...input }),
+    { path: projectWithOrigin(), name },
+  );
+  return repo.id;
+}
+
+/**
+ * A Grok key, the crew's one account, in an app's data folder: its model answers at the stand-in.
+ *
+ * @journey-area src/core/pi/accountVault.ts
+ * @journey-area src/core/pi/accountVaultCutOffs.ts
+ * @journey-area src/core/pi/accountVaultModelPool.ts
+ * @journey-area src/core/pi/accountVaultSettings.ts
+ */
+export function seedGrokKey(dir: string): void {
   seedAccountStore(dir, "xai", "acct_crew");
   seedAccountAuth(dir, "xai", "acct_crew", { xai: { type: "api_key", key: "disposable-key" } });
   seedAccountRegistry(dir, [
@@ -84,13 +100,33 @@ function seedGrokKey(dir: string): void {
   ]);
 }
 
-function grokModels(port: number): string {
+/** The stand-in's models, with Grok's crew model answering there too. */
+export function grokModels(port: number): string {
   const config = JSON.parse(mockModelsJson(port));
   config.providers.xai = {
     ...config.providers[MOCK_PROVIDER_ID],
     models: [{ id: GROK, name: "Mock Grok", input: ["text", "image"] }],
   };
   return JSON.stringify(config);
+}
+
+/**
+ * A quota reading that shows the stand-in's Grok model room, and the variable an app reads it by.
+ *
+ * @journey-area src/core/quota/
+ */
+export function seedGrokQuota(userDataDir: string): Record<string, string> {
+  const quota = join(userDataDir, "quota");
+  const generatedAt = new Date().toISOString();
+  seedQuotaFixture(
+    quota,
+    { generatedAt, providers: [] },
+    {
+      generatedAt,
+      models: [{ provider: "grok", id: GROK, label: "Mock Grok", effectivePercentRemaining: 80 }],
+    },
+  );
+  return { INFINITARY_QUOTA_FIXTURE_DIR: quota };
 }
 
 /**
@@ -103,21 +139,11 @@ export async function homeAndComputer(scenarios: Scenario[]) {
   process.env.PI_OFFLINE = "1";
   const userDataDir = scratchDir("infinitary-e2e-work-computer-secrets-home-");
   seedGrokKey(userDataDir);
-  const quota = join(userDataDir, "quota");
-  const generatedAt = new Date().toISOString();
-  seedQuotaFixture(
-    quota,
-    { generatedAt, providers: [] },
-    {
-      generatedAt,
-      models: [{ provider: "grok", id: GROK, label: "Mock Grok", effectivePercentRemaining: 80 }],
-    },
-  );
   const app = await launchSecrets({
     userDataDir,
     scenarios,
     modelsJson: grokModels,
-    env: { INFINITARY_QUOTA_FIXTURE_DIR: quota },
+    env: seedGrokQuota(userDataDir),
   });
   apps.push(app);
   const port = app.mockProvider?.port;

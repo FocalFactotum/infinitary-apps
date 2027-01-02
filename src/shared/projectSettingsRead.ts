@@ -1,4 +1,15 @@
+import { batchBranchName } from "./batchBranchName";
+import type { BatchNameWait } from "./batchNames";
 import { type RepoView, reviewGateOn } from "./repos";
+
+function waitingRead({ name, state, lacking, task }: BatchNameWait) {
+  return {
+    name,
+    state,
+    ...(lacking?.length ? { lacking } : {}),
+    ...(task ? { task: task.key } : {}),
+  };
+}
 
 /** The project list a settings read shows, including the working branch. */
 export function projectSettingsRead(projects: RepoView[]): Record<string, unknown>[] {
@@ -15,11 +26,14 @@ export function projectSettingsRead(projects: RepoView[]): Record<string, unknow
       autonomy,
       decisionCards,
       mergeNotes,
+      runsIn,
       rigor,
       costLimit,
       placementRequirements,
       noChecks,
       batchGap,
+      batchBranch,
+      batchNames,
       contributorDisclosure,
       fileSettings,
       reviewGate,
@@ -36,12 +50,16 @@ export function projectSettingsRead(projects: RepoView[]): Record<string, unknow
       autonomy,
       decisionCards: decisionCards ?? "ask",
       mergeNotes: mergeNotes ?? true,
+      runsIn: runsIn ?? null,
       rigor,
       costLimit,
       placementRequirements,
       requireChecks: !noChecks,
       reviewGate: reviewGateOn({ reviewGate }),
       batchGap: batchGap ?? null,
+      batchBranch: batchBranchName({ batchBranch }),
+      // A name its files are not ready for yet, and where it stands.
+      ...(batchNames?.wait ? { batchBranchWaiting: waitingRead(batchNames.wait) } : {}),
       contributorDisclosure: contributorDisclosure ?? null,
       ...(fileSettings ? { fileSettings } : {}),
       workingBranch: workingBranch ?? null,

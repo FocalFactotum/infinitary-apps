@@ -57,6 +57,10 @@ export function assertPhoneReaderShapes(contract: ReaderContract): void {
     requireRows(`inf:tasks:delta links ${side}`, delta?.properties?.links?.properties?.[side], { fromId: "string", toId: "string", type: "string" });
   }
   requireRows("inf:tasks:search", contract.requests["inf:tasks:search"]?.response, task);
+  const asks = contract.requests["inf:tasks:asks"]?.response;
+  requireFields("inf:tasks:asks", asks, { seq: "number", asks: "array", tasks: "array", releases: "object" });
+  requireRows("inf:tasks:asks asks", asks?.properties?.asks, { id: "string", at: "number", words: "string", taskIds: "array" });
+  requireRows("inf:tasks:asks tasks", asks?.properties?.tasks, task);
   const detail = contract.requests["inf:tasks:detail"]?.response;
   requireFields("inf:tasks:detail", detail, task);
   requireRows("task events", detail?.properties?.events, { id: "number", at: "number", actor: "string", kind: "string", text: "string" });
@@ -113,6 +117,8 @@ export function assertPhoneReaderShapes(contract: ReaderContract): void {
   // INF-1109: the phone's approval names each requested secret by its label, environment, reference and version.
   const approvals = contract.requests["inf:secrets:approvals"]?.response;
   requireFields("inf:secrets:approvals", approvals, { availability: "string", offered: "boolean", waiting: "array" });
+  requireFields("secret store", approvals?.properties?.store, { state: "string", takesPassword: "boolean" });
+  requireFields("inf:secrets:keyring", contract.requests["inf:secrets:keyring"]?.response, { answer: "string" });
   const use = { request: "string", digest: "string", expires: "number", reason: "string", recipient: "string", secrets: "array", facts: "array" };
   requireRows("waiting uses", approvals?.properties?.waiting, use);
   requireRows("requested secrets", approvals?.properties?.waiting?.items?.properties?.secrets, { ref: "string", label: "string", version: "number", environment: "string" });

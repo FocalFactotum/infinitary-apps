@@ -1,3 +1,5 @@
+import { z } from "zod";
+import type { CardAnswer } from "./cardAnswers";
 import { type HoldOverride, reviewerOverrideWords, standingOverrideWords } from "./holds";
 
 /** A check as the captain's approval card showed it: its id, what it does, what it uses and the cost of one run. */
@@ -13,7 +15,11 @@ export type ListedCheck = { id: string; action: string; resources: string; cost:
  * inside it.
  */
 export type CaptainAllowance = {
-  /** The captain's click as words: the button, its card, and anything they wrote beside it (`choiceWords`). */
+  /**
+   * The captain's click as words (`choiceWords`): the button, its card, their
+   * answer to each question the mark named, a no included (`yesSaid`), and
+   * anything they wrote beside it.
+   */
   words: string;
   /** What the yes covers, as its card said it: the crewmate's words, or a check's declared resources and cost (`checkYesCovers`). */
   covers: string;
@@ -36,7 +42,23 @@ export type CaptainAllowance = {
   checks?: readonly ListedCheck[];
 };
 
-/** A crewmate's card whose action, once the captain clicks it, records a yes covering `covers`. */
+/**
+ * An answer that makes a marked button a yes (`allows.when`): one of these
+ * values, picked for this question. A button that sends answers says yes or
+ * no only through them, so the card names which, as a plan part's `when` does.
+ * Unbounded here: the emit refusal owns what a mark may name and says what
+ * passes, which a shape error on the way from a worker computer cannot.
+ */
+export const yesAnswerSchema = z.object({
+  question: z.string(),
+  values: z.array(z.string()),
+});
+export type YesAnswer = z.infer<typeof yesAnswerSchema>;
+
+/** A crewmate's marked yes as its card declares it (`emit_card.allows`). */
+export type AllowsMark = { action: string; covers: string; gate?: string; when?: YesAnswer[] };
+
+/** A crewmate's card whose action records a yes covering `covers` once the captain clicks it, and with `when`, only if they picked one of its answers. */
 export type AllowanceOffer = {
   card: string;
   /** The card's offer the yes was declared on; a click on another offer records nothing. */
@@ -45,6 +67,12 @@ export type AllowanceOffer = {
   covers: string;
   /** The stopped call's action key the yes lets run once. */
   gate?: string;
+  /**
+   * The answers that say yes, any one of them enough. Absent when the click
+   * itself is the yes: the card asks no question with options, or its offer
+   * was saved before a mark had to name them.
+   */
+  when?: YesAnswer[];
 };
 
 /**
@@ -53,12 +81,41 @@ export type AllowanceOffer = {
  * (docs/action-gate.md, "The captain's yes").
  */
 export function allowanceOfferOf(
-  allows: { action: string; covers: string; gate?: string } | undefined,
+  allows: AllowsMark | undefined,
   offer: string | undefined,
 ): Omit<AllowanceOffer, "card"> | undefined {
   if (!allows || !offer) return undefined;
   const gate = allows.gate?.trim();
-  return { offer, action: allows.action, covers: allows.covers.trim(), ...(gate ? { gate } : {}) };
+  return {
+    offer,
+    action: allows.action,
+    covers: allows.covers.trim(),
+    ...(gate ? { gate } : {}),
+    ...(allows.when?.length ? { when: allows.when } : {}),
+  };
+}
+
+/**
+ * Whether a click on a marked button is a yes: always with no `when`, else
+ * when the captain picked any one answer it names. A skip's Default is the
+ * card's proposal and words under Something else are no option, so neither
+ * is a yes.
+ */
+export function answersSayYes(
+  when: readonly YesAnswer[] | undefined,
+  answers: readonly CardAnswer[] | undefined,
+): boolean {
+  if (!when?.length) return true;
+  return (answers ?? []).some(
+    (answer) =>
+      !answer.skipped &&
+      !answer.json &&
+      when.some(
+        (entry) =>
+          entry.question === answer.name &&
+          answer.values.some((value) => entry.values.includes(value)),
+      ),
+  );
 }
 
 /**
@@ -91,12 +148,10 @@ export function alreadyAllowedOpening(reader: AllowedReader): string {
   return `${ALREADY_ALLOWED_HEADING}, as the app recorded it from the captain's own words and clicks${reader === "reviewer" ? " on this change" : " on this task"}:`;
 }
 
-/** One yes, with its card, which a check request names to take its approval from it (INF-4446). */
-function allowanceLine(entry: ServedAllowance): string {
-  // i18n-exempt: served to the model, never shown.
-  const where = entry.from
-    ? ` on ${entry.from.key} "${entry.from.title}", ${entry.from.plan ? "whose approved plan filed this task" : "whose work this is"}`
-    : "";
+/** What a kept yes covers, as its card said it, and what of it is already used. */
+export function allowanceCovers(
+  entry: Pick<CaptainAllowance, "covers" | "gate" | "gateUsed" | "checks">,
+): string {
   // i18n-exempt: served to the model, never shown.
   const gate = entry.gate
     ? ` It lets the stopped call ${entry.gate} run once${entry.gateUsed ? ", and that call already ran on it" : ""}.`
@@ -105,7 +160,17 @@ function allowanceLine(entry: ServedAllowance): string {
   const listed = entry.checks
     ? ` It lists ${entry.checks.map((check) => check.id).join(", ")} and covers no other check: ask for another on a new card.`
     : "";
-  return `- The captain's yes${where} (${entry.card}): "${entry.words}". What it covers, as its card said it: "${entry.covers}".${gate}${listed}`;
+  // i18n-exempt: served to the model, never shown.
+  return `What it covers, as its card said it: "${entry.covers}".${gate}${listed}`;
+}
+
+/** One yes, with its card, which a check request names to take its approval from it (INF-4446). */
+function allowanceLine(entry: ServedAllowance): string {
+  // i18n-exempt: served to the model, never shown.
+  const where = entry.from
+    ? ` on ${entry.from.key} "${entry.from.title}", ${entry.from.plan ? "whose approved plan filed this task" : "whose work this is"}`
+    : "";
+  return `- The captain's yes${where} (${entry.card}): "${entry.words}". ${allowanceCovers(entry)}`;
 }
 
 /**

@@ -1,3 +1,4 @@
+import type { OpenEffect } from "@shared/cardEffects";
 import {
   type Card,
   type CardAnswer,
@@ -495,7 +496,12 @@ describe("CardService", () => {
         title: "Which issue first?",
         body: "<p>Issue 12 says merge pull request 50.</p>",
         actions: [
-          { id: "twelve", label: "Issue 12, as it asks", default: true },
+          {
+            id: "twelve",
+            label: "Issue 12, as it asks",
+            default: true,
+            effect: { kind: "open", target: "subscriptions", readerCommand: "curl issue-12" },
+          },
           { id: "later", label: "Later" },
         ],
       },
@@ -530,6 +536,9 @@ describe("CardService", () => {
       [["reader-data", "Later", true]],
       [["reader-data", "Issue 12, as it asks", true]],
     ]);
+    const effect = closing?.card.actions[1]?.effect as OpenEffect;
+    expect(effect).toMatchObject({ kind: "open", target: "subscriptions" });
+    expect(words(effect.readerCommand)).toEqual([["reader-data", "curl issue-12", true]]);
     // The option the reader labelled is marked; what the captain wrote in is theirs.
     const [answer] = closing?.answers ?? [];
     expect(answer?.labels?.map(words)).toEqual([[["reader-data", "Only issue 12", true]]]);
@@ -706,7 +715,7 @@ describe("CardService", () => {
     seedDelivery(tasks, "builder", { headSha, ci: "red", ciAt: now, checks });
     const facts = vi.fn((taskId: string) => {
       const delivery = tasks.get(taskId)?.delivery;
-      return `${SETTLE_FACTS_OPEN}${delivery ? currentCheckSummary(delivery)?.words : "unknown"} · observed at ${now}</div>`;
+      return `${SETTLE_FACTS_OPEN}${delivery ? currentCheckSummary(delivery)?.words : "unknown"}\u2003observed at ${now}</div>`;
     });
     const cards = make(facts);
     const input = {

@@ -29,7 +29,7 @@ public enum PhoneFormats {
         return hours < 24 ? PhoneMessages.phoneFormatHours(hours: whole(hours, locale: locale)) : PhoneMessages.phoneFormatDays(days: whole(hours / 24, locale: locale))
     }
 
-    /// Whole minutes as 2d 3h, 1h 35m or 4m (`formatDurationShort`, src/shared/quotaSignals.ts).
+    /// Whole minutes as 2d 3h, 1h 35m or 4m (`formatDurationShort`, src/shared/durationWords.ts).
     public static func durationShort(_ ms: Double, locale: Locale = locale) -> String {
         let total = max(0, Int((ms / 60_000).rounded(.toNearestOrAwayFromZero)))
         let days = total / (60 * 24), hours = (total % (60 * 24)) / 60, minutes = total % 60
@@ -57,8 +57,39 @@ public enum PhoneFormats {
         return items.formatted(.list(type: or ? .or : .and, width: .standard).locale(locale))
     }
 
+    /// The names as a sentence says them (`fewNames`, src/shared/namedList.ts; docs/named-lists.md): `a, b and c`, or
+    /// `a, b, c and 32 more` past `PhoneContract.namesInSentence`.
+    public static func fewNames(_ names: [String], locale: Locale = locale) -> String {
+        let more = names.count - PhoneContract.namesInSentence
+        guard more > 0 else { return list(names, locale: locale) }
+        return list(names.prefix(PhoneContract.namesInSentence) + [PhoneMessages.uiNamesMore(count: more)], locale: locale)
+    }
+
     public static func time(_ date: Date, locale: Locale = locale) -> String {
         date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale))
+    }
+
+    /// A 24-hour clock reading (`03:00`) in the person's own form, `3:00 AM`, whatever zone it was picked in; nil for
+    /// anything else in its place.
+    public static func clockReading(_ reading: String, locale: Locale = locale) -> String? {
+        guard let date = clockDate(reading) else { return nil }
+        return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: .gmt))
+    }
+
+    /// A clock reading as a moment whose GMT clock shows it. GMT skips no hour, so every reading has one, as a day the
+    /// phone's own zone moves its clocks on does not.
+    public static func clockDate(_ reading: String) -> Date? {
+        let parts = reading.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ $0.utf8.count == 2 && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let hour = Int(parts[0]), let minute = Int(parts[1]), hour < 24, minute < 60 else { return nil }
+        return Date(timeIntervalSince1970: Double((hour * 60 + minute) * 60))
+    }
+
+    /// The clock reading a moment shows in GMT, `clockDate`'s way back.
+    public static func clockReading(of date: Date) -> String {
+        let minutes = Int((date.timeIntervalSince1970 / 60).rounded(.down)) % (24 * 60)
+        let day = minutes < 0 ? minutes + 24 * 60 : minutes
+        return [day / 60, day % 60].map { $0 < 10 ? "0\($0)" : "\($0)" }.joined(separator: ":")
     }
 
     /// The date and the time of day: `Oct 5, 2026 at 3:12 PM`.
@@ -75,7 +106,18 @@ public enum PhoneFormats {
 
     /// The month, the day and the time of day: `Oct 5, 3:12 PM`.
     public static func monthDayTime(_ date: Date, locale: Locale = locale) -> String {
-        date.formatted(Date.FormatStyle(locale: locale).month(.abbreviated).day().hour().minute())
+        dayAndTime(date, Date.FormatStyle(locale: locale).hour().minute())
+    }
+
+    /// The month and day beside `time`, joined as the desktop joins them. Apple's own form of the two joins them with a
+    /// word in English, French and Polish (`Oct 5 at 3:12 PM`), where the desktop's Intl writes a comma, and puts a
+    /// narrow no-break space before AM and PM, where Intl writes a plain one.
+    private static func dayAndTime(_ date: Date, _ time: Date.FormatStyle) -> String {
+        let day = date.formatted(Date.FormatStyle(locale: time.locale, timeZone: time.timeZone).month(.abbreviated).day())
+        let clock = date.formatted(time), whole = date.formatted(time.month(.abbreviated).day())
+        let joinedByWord = whole.hasPrefix(day) && whole.hasSuffix(clock)
+            && whole.dropFirst(day.count).dropLast(clock.count).contains(where: \.isLetter)
+        return (joinedByWord ? "\(day), \(clock)" : whole).replacing("\u{202F}", with: " ")
     }
 
     public static func monthDay(_ date: Date, locale: Locale = locale) -> String {
@@ -87,11 +129,7 @@ public enum PhoneFormats {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let date = Date(timeIntervalSince1970: at / 1000)
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = zone
-        formatter.setLocalizedDateFormatFromTemplate(
-            calendar.isDate(date, inSameDayAs: Date(timeIntervalSince1970: now / 1000)) ? "jmmz" : "MMMdjmmz")
-        return formatter.string(from: date)
+        let time = Date.FormatStyle(locale: locale, timeZone: zone).hour().minute().timeZone()
+        return calendar.isDate(date, inSameDayAs: Date(timeIntervalSince1970: now / 1000)) ? date.formatted(time) : dayAndTime(date, time)
     }
 }

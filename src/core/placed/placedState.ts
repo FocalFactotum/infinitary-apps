@@ -88,6 +88,11 @@ export type Placed = {
   kept: number;
   /** The newest turn's end kept. */
   ended: number;
+  /**
+   * The newest turn start or end taken here in this run: its event number,
+   * and the turn while it runs. Read through `turnThere`.
+   */
+  turn: { seq: number; running: PlacedRosterTask["running"] } | undefined;
   session: PlacedSession | undefined;
   /** The conversation is being opened on this Mac for an ask that came first. */
   adopting: Promise<void> | undefined;
@@ -110,6 +115,13 @@ export type Placed = {
   batches: number;
   /** Reports answered since the last kept turn's end, given again to an adopting turn. */
   replays: CallLine[];
+  /**
+   * The ledger's first read, on the log thread, which fills `replays`: a
+   * conversation's open and its events wait for it, and the task is not caught
+   * up until it ends (`PlacedSessions.ready`): undefined once it has. It never
+   * rejects.
+   */
+  ledgerRead: Promise<void> | undefined;
   /** The existing event lane waits for adopting report callbacks to commit. */
   replaying?: Promise<void>;
   /** The newest reopen's answer being taken, on a turn of its own: events that computer sends after it wait. */
@@ -212,6 +224,8 @@ export function awaitRoster(device: Device): void {
 /** What a task's state reads of the home: its folders, and how its record copy reaches that computer. */
 export type PlacedHome = Pick<RecordCopyOptions, "devices" | "now" | "schedule"> & {
   readonly paths: AppPaths;
+  /** Resolves once everything the home saved before it is asked is on the disk (`OnDisk`). */
+  readonly onDisk?: () => Promise<void>;
 };
 
 /**
@@ -227,12 +241,12 @@ export type PlacedHome = Pick<RecordCopyOptions, "devices" | "now" | "schedule">
 export function ledgerOfStay(
   task: string,
   stay: number,
-  home: Pick<PlacedHome, "paths" | "now">,
+  home: Pick<PlacedHome, "paths" | "now" | "onDisk">,
   log: (line: string) => void,
   held: PlacedLedger | undefined,
 ): PlacedLedger {
   const dir = crewmatePlacedDir(home.paths, task);
-  const ledger = new PlacedLedger(dir);
+  const ledger = new PlacedLedger(dir, home.onDisk);
   if (stay === 0 || ledger.stay() === stay) return ledger;
   const ended = ledger.stay();
   const aside = `${dir}-before-${home.now()}`;
@@ -244,7 +258,7 @@ export function ledgerOfStay(
   held?.left(aside);
   // i18n-exempt: a log line, never shown to a person
   log(`${task}'s place here was its stay ${ended}'s; set aside for stay ${stay}`);
-  const fresh = new PlacedLedger(dir);
+  const fresh = new PlacedLedger(dir, home.onDisk);
   try {
     fresh.keepStay(stay);
   } catch (caught) {
@@ -282,6 +296,7 @@ export function loadPlaced(
     resumeObservations: true,
     kept: kept.kept,
     ended: kept.ended,
+    turn: undefined,
     session: undefined,
     adopting: undefined,
     adoptingSince: undefined,
@@ -296,6 +311,7 @@ export function loadPlaced(
     chain: Promise.resolve(),
     batches: 0,
     replays: [],
+    ledgerRead: undefined,
     released: false,
     closed: false,
     openCalls: new Set(),
@@ -318,15 +334,30 @@ export function loadPlaced(
     spec: undefined,
   };
   known.set(task, placed);
-  // The reports a turn this Mac had not finished gave: a restart here replays them.
-  try {
-    placed.replays = ledger.reports(placed.ended);
-  } catch (caught) {
-    // A task loads wherever its computer is heard, its roster included: answers
-    // that cannot be read fail each call that needs them, not that computer.
+  // The reports a turn this Mac had not finished gave: a restart here replays
+  // them. A task loads wherever its computer is heard, its roster included, so
+  // its answers are read off the main thread, and answers that cannot be read
+  // fail each call that needs them, not that computer.
+  const unread = placed.replays;
+  const couldNotRead = (caught: unknown) =>
     // i18n-exempt: a log line for reading later, never shown in the window
     log(`could not read ${task}'s kept answers: ${errorText(caught)}`);
-  }
+  placed.ledgerRead = ledger
+    .indexed()
+    .then(() => {
+      // Set already meanwhile: a count taken up (`takeCount`) set the earlier
+      // conversation's reports aside, and a place moved past what that computer
+      // let go of (`passLetGo`) found them all an ended turn's.
+      if (placed.replays !== unread) return;
+      try {
+        placed.replays = ledger.reports(kept.ended);
+      } catch (caught) {
+        couldNotRead(caught);
+      }
+    }, couldNotRead)
+    .finally(() => {
+      placed.ledgerRead = undefined;
+    });
   return placed;
 }
 
@@ -340,6 +371,22 @@ let marks = 0;
 export function nextMark(): number {
   marks += 1;
   return marks;
+}
+
+/**
+ * The turn that computer runs of the task, as far as this Mac knows: a roster
+ * is read once at each contact's start, so a turn's start or end taken since
+ * (`taken`) says more than its row, which can name a turn that ended long ago
+ * and never one that began later.
+ */
+export function turnThere(
+  placed: Pick<Placed, "turn"> | undefined,
+  row: Pick<PlacedRosterTask, "seq" | "running"> | undefined,
+): { running: PlacedRosterTask["running"]; taken: boolean } {
+  const turn = placed?.turn;
+  return turn && (!row || turn.seq > row.seq)
+    ? { running: turn.running, taken: true }
+    : { running: row?.running, taken: false };
 }
 
 export function heldSession(placed: Placed): PlacedSession | undefined {

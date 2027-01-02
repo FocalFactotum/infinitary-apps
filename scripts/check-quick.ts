@@ -29,8 +29,8 @@ export function fixSteps(files: readonly string[]): Step[] {
 
 /**
  * What each phone generator reads, beside its own script. A pattern that is
- * too wide costs seconds; one too narrow leaves the file for the branch check
- * to refuse. The card hosts are the slowest, so their sources are the list
+ * too wide costs seconds; one too narrow leaves a generator's failure for the
+ * branch check to find. The card hosts are the slowest, so their sources are the list
  * their generator records rather than whole folders.
  */
 const PHONE_GENERATORS: Record<string, RegExp> = {
@@ -43,7 +43,7 @@ const PHONE_GENERATORS: Record<string, RegExp> = {
   "generate-phone-settings": /^(?:ios\/Infinitary\/SettingsRuntime\/|src\/(?:renderer|shared)\/)/,
 };
 
-// Read by every generator: what builds them, and their own output, which a hand edit puts out of step.
+// Read by every generator: what builds them, and their own output.
 const EVERY_GENERATOR =
   /^(?:package\.json$|pnpm-lock\.yaml$|patches\/|tsconfig[^/]*\.json$|scripts\/(?:moduleRunner|github-errors|generate-messages|phone-[\w-]+)\.|(?:ios|android)\/.*(?:\.generated\.|\/CardAssets\/|\/assets\/cards\/))/;
 
@@ -69,7 +69,7 @@ export function phoneGenerators(
 const CHECK_TOOLCHAIN = /^(?:package\.json|pnpm-lock\.yaml|patches\/[^/]+\.patch)$/;
 const SECOND_COPIES = /^scripts\/(?:second-copies(?:-ledger)?|hold-reads|check-changed)\.ts$/;
 // The journey lint also reads product phrases and relative imports that can declare fixture ownership.
-const E2E_FRAMES = /^(?:(?:src|tests\/(?:e2e|fixtures|helpers|share-page|support)|resources\/runbooks)\/.*\.tsx?$|src\/shared\/i18n\/messages\/en\/[^/]+\.json$|tests\/lint\/e2e[^/]+\.ts$|scripts\/(?:lint-e2e-frames|affected-journeys|screen-journeys|window-messages|heavy-run-place|human-supervision|interaction-metrics)\.ts$)/;
+const E2E_FRAMES = /^(?:(?:src|tests\/(?:e2e|fixtures|helpers|share-page|support)|resources\/runbooks)\/.*\.tsx?$|src\/shared\/i18n\/messages\/en\/[^/]+\.json$|tests\/lint\/e2e[^/]+\.ts$|scripts\/(?:lint-e2e-frames|affected-journeys|journey-imports|journey-words|screen-journeys|window-messages|heavy-run-place|human-supervision|interaction-metrics)\.ts$)/;
 
 /** Groups run side by side; each group runs in order when its steps share generated files. */
 export function checkSteps({
@@ -96,7 +96,10 @@ export function checkSteps({
       node("docs-site-languages", "scripts/docs-site-languages.ts", "--check"),
     ],
     [node("main-thread-waits", "scripts/main-thread-waits.ts")],
+    [node("page-answers", "scripts/page-answers.ts")],
+    [node("background-starts", "scripts/background-starts.ts")],
     [node("limits", "scripts/limits.ts")],
+    [node("phone request gaps", "scripts/check-phone-gaps.ts")],
     [node("phone-owner-witnesses", "scripts/phone-owner-witnesses.ts")],
     [node("pages that grow by files", "scripts/page-notes.ts")],
     [node("words outside the catalog", "scripts/raw-words.ts")],

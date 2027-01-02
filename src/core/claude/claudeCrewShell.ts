@@ -1,7 +1,9 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { CREW_SHELL_PATH_ENV, CREW_SHELL_PROGRAM } from "../axi/names";
+import { CREW_ENTER_ENV, CREW_SHELL_PATH_ENV, CREW_SHELL_PROGRAM } from "../axi/names";
 import { hostPlatform } from "../platform";
+import type { TaskShell } from "../session/session";
+import type { ClaudeModePolicy } from "./claudePermissionMode";
 
 /**
  * A Claude crewmate's shell commands run through the app's crew shell
@@ -29,26 +31,62 @@ import { hostPlatform } from "../platform";
  * snapshot that sets it again can lack that line, since the client stops
  * writing the snapshot after 10 s when start-up files run slowly, as when
  * many sessions start at once after the app restarts (INF-16408).
+ *
+ * A task whose commands run in a container (`TaskShell.enter`) has only this
+ * way in, so the program is used whatever prefix the person set, and a
+ * client it cannot be given to opens no session.
  */
 export function withCrewShell(
   env: NodeJS.ProcessEnv,
-  shell: { path: readonly string[] } | undefined,
+  shell: Pick<TaskShell, "path" | "enter"> | undefined,
   runs: (path: string) => boolean = isProgram,
 ): NodeJS.ProcessEnv {
-  if (!shell || env.CLAUDE_CODE_SHELL_PREFIX) return env;
+  if (!shell || (env.CLAUDE_CODE_SHELL_PREFIX && !shell.enter)) return env;
   const program = shell.path
     .map((dir) => join(dir, CREW_SHELL_PROGRAM))
     .find((path) => !path.includes(" -") && runs(path));
   if (program && hostPlatform() === "win32") return { ...env, CLAUDE_CODE_SHELL_PREFIX: program };
   const clientShell = program ? crewClientShell(env, runs) : undefined;
-  if (!program || !clientShell) return env;
+  if (!program || !clientShell) {
+    if (shell.enter) throw new Error(NO_WAY_IN);
+    return env;
+  }
   return {
     ...env,
     CLAUDE_CODE_SHELL: clientShell,
     CLAUDE_CODE_SHELL_PREFIX: program,
-    [CREW_SHELL_PATH_ENV]: env.PATH ?? "",
+    ...(shell.enter
+      ? { [CREW_ENTER_ENV]: shell.enter }
+      : { [CREW_SHELL_PATH_ENV]: env.PATH ?? "" }),
   };
 }
+
+// i18n-exempt: why a session did not open, said to the first mate
+const NO_WAY_IN =
+  "This task's commands run in a container or virtual machine, and Infinitary's shell program for the Claude client is not available here, so its session did not open.";
+
+/**
+ * Refuses a container's task a client whose managed policy its calls would
+ * escape: one that runs every command through a program of its own, or, with
+ * the working copy inside, one that judges single calls, since the client
+ * skips its rules about a call the app's tools run and gives its hooks
+ * another tool's name for it.
+ */
+export function refusePolicyEscape(
+  shell: Pick<TaskShell, "path" | "enter" | "inside"> | undefined,
+  policy: Pick<ClaudeModePolicy, "shellPrefix" | "judgesCalls">,
+): void {
+  if (shell?.enter && policy.shellPrefix) throw new Error(POLICY_PREFIX);
+  if (shell?.inside && policy.judgesCalls) throw new Error(POLICY_JUDGES);
+}
+
+// i18n-exempt: why a session did not open, said to the first mate
+const POLICY_PREFIX =
+  "A Claude Code policy on this computer runs every command through its own program (CLAUDE_CODE_SHELL_PREFIX), so this task's commands could not enter its container or virtual machine. Start this task with another provider's model, or set its project to run in a working copy.";
+
+// i18n-exempt: why a session did not open, said to the first mate
+const POLICY_JUDGES =
+  "A Claude Code policy on this computer has rules, hooks or a sandbox for single file and command calls, and Claude's client skips some of them for calls that run inside this task's container or virtual machine and gives the hooks another tool's name. Start this task with another provider's model, or set its project to run in a working copy.";
 
 /** The shell the Claude client picks first for its commands, in its own order. */
 function crewClientShell(

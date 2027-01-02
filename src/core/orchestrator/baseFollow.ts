@@ -8,8 +8,13 @@ import { builtOnVersions, versionsCarrying } from "../batches/line";
 import type { TaskRecord } from "../storage/taskRecords";
 import { TaskGraph } from "../tasks/taskGraph";
 import { TaskService } from "../tasks/taskService";
-import { defaultBranchName, reviewDiffBase } from "../workspace/changeReading";
-import { git } from "../workspace/git";
+import {
+  defaultBranchName,
+  isAncestor,
+  resolveCommit,
+  reviewDiffBase,
+} from "../workspace/changeReading";
+import { git, NO_LAZY_FETCH } from "../workspace/git";
 
 /**
  * The part a task was built on (`shape.built_on`) and that part's newest
@@ -43,9 +48,9 @@ export function newestBase(
  * not, the batch line's own words say why that version cannot merge, which
  * a merge card refuses with. Undefined when nothing stands in the way,
  * including a `head` this checkout does not hold, which the batch line
- * still checks when it combines, and a contributor's pull request the task
- * reviews whose branch holds no version of that part: the contributor never
- * built on it, and the batch line takes that pull request with no part to
+ * still checks when it combines, and a pull request the task reviews
+ * (`reviewPartQuestion`) whose branch holds no version of that part: its
+ * author never built on it, and the batch line takes that pull request with no part to
  * go behind (INF-18674).
  */
 export async function followBase(
@@ -68,18 +73,8 @@ export async function followBase(
       : [];
     for (const version of carriers)
       if (await holds(record.repoDir, head, version)) return undefined;
-    const review = record.delivery?.checkTarget;
-    if (review && isForkReview(review)) {
-      const versions = [
-        base.from,
-        ...(tasks.changeFor(base.task.id)?.versions ?? []).map((version) => version.head),
-      ];
-      const dir = record.repoDir;
-      const carried = await Promise.all(
-        [...new Set(versions)].map((version) => holds(dir, head, version)),
-      );
-      if (!carried.includes(true)) return undefined;
-    }
+    if (await reviewHoldsNoPart(tasks, record, { taskId: base.task.id, from: base.from }, head))
+      return undefined;
     return LEFT_OUT_WORDS.behindBase(base.newest);
   }
   if (base.newest !== base.from)
@@ -88,20 +83,66 @@ export async function followBase(
 }
 
 /**
+ * The question `reviewHoldsNoPart` puts to git, read from the record alone:
+ * the checkout, the reviewed branch's version (`head`, by default the
+ * version its review read) and every version of the part its working copy
+ * started on - `from`, the version it started on, and each pushed version
+ * of that part. Undefined when `record` reviews no contributor's own pull
+ * request, nor one on a branch of the project that goes in line, so nothing
+ * about the part changes for it.
+ */
+export function reviewPartQuestion(
+  tasks: TaskService,
+  record: Pick<TaskRecord, "repoDir" | "delivery">,
+  part: { taskId: string; from: string },
+  head = record.delivery?.checkTarget?.headSha,
+): { dir: string; head: string; versions: string[] } | undefined {
+  const review = record.delivery?.checkTarget;
+  const dir = record.repoDir;
+  if (!review || !(review.batch || isForkReview(review)) || !dir || !head) return undefined;
+  const versions = [
+    part.from,
+    ...(tasks.changeFor(part.taskId)?.versions ?? []).map((version) => version.head),
+  ];
+  return { dir, head, versions: [...new Set(versions)] };
+}
+
+/**
+ * Whether `record` reviews a pull request (`reviewPartQuestion`) whose branch
+ * holds no version of the part its working copy started on
+ * (INF-18674, INF-19175). Such a pull request never
+ * built on the part, so neither its merge card nor its crewmate's steers
+ * follow that part. A `head` this checkout does not hold holds none of them.
+ */
+export async function reviewHoldsNoPart(
+  tasks: TaskService,
+  record: Pick<TaskRecord, "repoDir" | "delivery">,
+  part: { taskId: string; from: string },
+  head?: string,
+): Promise<boolean> {
+  const question = reviewPartQuestion(tasks, record, part, head);
+  return question ? answerHoldsNoPart(question) : false;
+}
+
+/** `reviewHoldsNoPart`'s git read of a question `reviewPartQuestion` put. */
+export async function answerHoldsNoPart(question: {
+  dir: string;
+  head: string;
+  versions: string[];
+}): Promise<boolean> {
+  const carried = await Promise.all(
+    question.versions.map((version) => holds(question.dir, question.head, version)),
+  );
+  return !carried.includes(true);
+}
+
+/**
  * Whether `head` builds on `ancestor`; null when `head` is not a commit in
  * this checkout. A commit the checkout holds comes with every commit it
  * builds on, so an `ancestor` missing here is one `head` does not build on.
  */
 async function holds(repoDir: string, head: string, ancestor: string): Promise<boolean | null> {
-  const here = await git(repoDir, ["cat-file", "-e", `${head}^{commit}`]).then(
-    () => true,
-    () => false,
-  );
-  if (!here) return null;
-  return git(repoDir, ["merge-base", "--is-ancestor", ancestor, head]).then(
-    () => true,
-    () => false,
-  );
+  return (await resolveCommit(repoDir, head)) ? isAncestor(repoDir, ancestor, head) : null;
 }
 
 /**
@@ -191,7 +232,11 @@ export async function otherVersionsUnder(
   } = {},
 ): Promise<TaskVersion[]> {
   const past = async (...held: string[]) =>
-    (await git(repoDir, ["rev-list", `${head}^@`, ...held.map((commit) => `^${commit}`)]))
+    (
+      await git(repoDir, ["rev-list", `${head}^@`, ...held.map((commit) => `^${commit}`)], {
+        env: NO_LAZY_FETCH,
+      })
+    )
       .split("\n")
       .filter(Boolean);
   let commits = await past(beyond);
@@ -233,7 +278,7 @@ export async function otherVersionsUnder(
  * record also keeps each pull request it only reviewed or named, whose work
  * it never puts in.
  */
-function changeHolding(
+export function changeHolding(
   tasks: TaskService,
   { id, repoId }: { id: string; repoId: string },
   head: string,
@@ -424,7 +469,7 @@ async function beyondMerged(
  * keeps it after the approval ends, and the task did not close without its work
  * merging. A task that did may have handed its work to the change built on it.
  */
-function approvedToMerge(
+export function approvedToMerge(
   tasks: TaskService,
   { taskId, change }: TaskVersion,
 ): TaskRecord | undefined {
@@ -482,7 +527,7 @@ export async function approvedChangeBase(
   /** The ref this folder has the branch work goes into at; absent or unread, it is no base. */
   workBranch?: string,
 ): Promise<string> {
-  const meet = await git(repoDir, ["merge-base", approvedHead, newBase]);
+  const meet = await git(repoDir, ["merge-base", approvedHead, newBase], { env: NO_LAZY_FETCH });
   const recorded = await nearestHeld(repoDir, approvedHead, meet, candidates);
   const base = await nearestHeld(repoDir, approvedHead, recorded, stackedOn);
   if (!workBranch) return base;

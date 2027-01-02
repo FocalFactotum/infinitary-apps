@@ -25,9 +25,11 @@ export const {
   readdir,
   readFile,
   readlink,
+  realpath,
   rename,
   rm,
   rmdir,
+  stat,
   utimes,
   writeFile,
 } = plain.promises;

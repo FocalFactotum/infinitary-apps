@@ -1,3 +1,4 @@
+import { crewMoveWords } from "@shared/crewMoveWords";
 import { HERE } from "@shared/deviceNames";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useAnyCallOn } from "../call/callController";
@@ -10,6 +11,7 @@ import { useBoardProjects, useCrewBoard } from "../character/crew/useCrewBoard";
 import { requestStageClearedFidget } from "../character/emoteSignal";
 import { Firstmate } from "../character/Firstmate";
 import { motionToken } from "../design/motion";
+import { useStageCovered } from "../phone/phoneStore";
 import { RAIL_CONTENTS_SELECTOR } from "../plugins/railRoom";
 import { useCardUp } from "./LastTurn";
 import { useProjectFocus } from "./projectFocus";
@@ -103,7 +105,8 @@ const readKick = () => useShellStore.getState().kick;
 export const HomeMate = memo(function HomeMate() {
   const orbit = crewOrbit();
   const thisMac = useShellStore((s) => s.thisMac);
-  const homeName = thisMac?.role === "view" ? thisMac.name : HERE.This;
+  const viewedHome = thisMac?.role === "view" ? thisMac.name : null;
+  const homeName = viewedHome ?? HERE.This;
   useSyncExternalStore(orbit.subscribe, () => orbit.version);
   useEffect(() => {
     let heard = false;
@@ -138,7 +141,10 @@ export const HomeMate = memo(function HomeMate() {
   const firstmateBusy = useShellStore((s) => s.firstmateBusy);
   const firstmateFolding = useShellStore((s) => s.firstmateFolding);
   const firstmateFoldStarts = useShellStore((s) => s.firstmateFoldStarts);
-  const showCards = useCardUp();
+  const cardUp = useCardUp();
+  // A phone page over the stage hides the scene as a card does, so nothing under it keeps drawing.
+  const covered = useStageCovered();
+  const showCards = cardUp || covered;
   const crewLabels = useShellStore((s) => s.crewLabels);
   const { names, facts } = useCrewBoard(crewLabels);
   // The project in light (docs/project-focus.md): the pill a pointer or the
@@ -226,7 +232,7 @@ export const HomeMate = memo(function HomeMate() {
         style={{
           position: "absolute",
           left: "50%",
-          top: `var(--crew-camera-top, ${STAGE_TOP})`,
+          top: `var(--crew-camera-top, calc(${STAGE_TOP} - var(--stage-greeting-lift, 0px)))`,
           transform: "translate(-50%,-50%)",
           opacity: showCards ? 0 : 1,
           visibility: showCards ? "hidden" : "visible",
@@ -238,6 +244,7 @@ export const HomeMate = memo(function HomeMate() {
           names={names}
           labelsInMono={crewLabels === "key"}
           facts={facts}
+          moveWords={(id) => facts[id] && crewMoveWords(facts[id].task, viewedHome)}
           onOpen={openRecord}
           summaryRoom={crewSummaryRoom}
           observeSummaryRoom={observeCrewSummaryRoom}

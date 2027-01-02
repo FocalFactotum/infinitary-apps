@@ -67,9 +67,26 @@ The iPhone and iPad record has the same tab in the same place, with Open in plac
 
 ## The Timeline tab
 
-The Timeline tab (`TaskTimelineView`, `src/renderer/src/cards/TaskTimelineView.tsx`) draws the task detail's `time` (`docs/task-record.md`, "Where a task's time went"): the whole's length from created to closed or to now, the clock's two ends, then one row per lane in a fixed order - Working, Checks, Review, Waiting on you, Waiting in line, Merging, Nothing recorded - each with its stretches as bars on one shared track and its total in mono.
+The Timeline tab (`TaskTimelineView`,
+`src/renderer/src/cards/TaskTimelineView.tsx`) draws the task detail's `splitTime`,
+or `time` from a home that sends no split (`docs/task-record.md`,
+"Where a task's time went"):
+the whole's length from created to closed or to now,
+the clock's two ends,
+then one row per lane in a fixed order - Working,
+Checks,
+Review,
+Waiting on you,
+Waiting on other work,
+Waiting for Start,
+Waiting in line,
+Merging,
+Nothing recorded - each with its stretches as bars on one shared track and its total in mono.
 Lanes may overlap, so the totals can add up to more than the whole, and the tab says so under the lanes.
 Hovering or focusing a lane lists its stretches with their times under the clock.
+That place always keeps the height of the longest lane's list, up to seven and a half lines, so showing a list never moves the lanes.
+A longer list scrolls there and is a Tab stop after the lanes.
+The lane whose list shows is lit; pressing a lane keeps its list while the pointer crosses the others on its way down to it.
 A task whose record holds no Activity line, or whose home sends no `time`, draws no Timeline tab.
 The record's sandboxed body stays mounted but drawn at no height while Timeline shows, as it does for Files.
 The iPhone and iPad record and the Android record have the same tab in the same place, read from the same detail read, where a press on a lane lists its stretches (`docs/ios.md`, "Talk and tasks"; `docs/android.md`).
@@ -87,12 +104,28 @@ The prompt grows to six lines or to the room the card has left (`useFootRoom`), 
 It reads three things and stores nothing:
 
 - `tasks.crewmate` (`inf:tasks:crewmate`) is the transcript: `CrewTranscripts` (`src/core/tasks/crewTranscript.ts`) reads every session in `crewmates/<task>/sessions/` through the one session reader, following each as it grows (`SessionFollower`, `src/core/storage/sessionReader.ts`), with the Claude client's own file standing in for the app's copy while it holds a turn's tail, as Activity does (`docs/task-record.md`, "A crewmate's actions").
+  Each session entry's built lines are kept beside the entry the follower holds (`EntryLines`),
+  so a read of a grown session builds and redacts only the entries that are new or changed (it still walks the older ones,
+  and comparing a tail still scans the lines before it),
+  and an unchanged line is the same one read after read,
+  printed once for the tails below;
+  what is kept goes when the follower lets its entries go.
+  A picture a session holds stays in its file until the tab asks for it (`docs/architecture.md`, "Pictures in an open conversation").
   A transcript whose sessions and record did not move is the same one, and the read is not delivered again (`revision`); it re-reads on the task's events, on each call's start and end and at each turn's end, and each second while it shows, since a call's result lands in the session after the call's own event.
   Each re-read names the revision it holds, and the core answers a transcript that did not move with `{ taskId, revision, unchanged: true }` and no lines, so a long tab carries its lines across only when they changed (`crewmate-transcript-held.md`); a view on a computer whose welcome does not list that change reads without the revision and drops the whole answer as the same one.
-  For each task it follows, the core keeps a print of each line of its latest few transcripts by revision (`TranscriptTails`, `src/core/tasks/crewTranscriptTails.ts`), so a re-read naming one of them after the transcript moved gets `{ taskId, base, earlier, from, lines, revision }`: the index of the first line that differs and the lines from there, and the reader keeps the lines it holds before it (`withTail`, `src/shared/crewTranscript.ts`; `crewmate-transcript-tails.md`).
+  For each task it follows,
+  the core keeps a print of each line of its latest few transcripts by revision (`TranscriptTails`,
+  `src/core/tasks/crewTranscriptTails.ts`),
+  so a re-read naming one of them after the transcript moved gets `{ taskId, base, earlier, from, lines, revision }`:
+  the index of the first line that differs and the lines from there,
+  and the reader keeps the lines it holds before it (`withTail`,
+  `src/shared/transcriptTail.ts`;
+  `crewmate-transcript-tails.md`).
   A working crewmate's new line then costs a view about its own bytes; the window on the home takes these answers, a paired view or phone only when its hello lists that change, and any other reader, or one naming an older revision, gets the whole transcript.
   A reader whose tail does not fit what it holds reads the whole transcript again.
   The revision names each session by its file's name and its follower's generation, which no other follower shares, because the client's own file and the app's copy share a name: when one stands in for the other, the transcript moves too, and never keeps lines from before the swap.
+  It also carries a digest of the task's working copy path,
+  since a call names its file by its place there and a move between computers changes that path alone.
   The merge question reads only the words of the lines the captain sent (`captainSent`), from the task's steer, interrupt and brief events alone (`TaskService.eventsOfKinds`), which the reader keeps per task with each session file's path, inode, size and last write and the record's own part of the revision; while none of them moved, a read takes those words without reading or redacting a session, even after other tasks' reads pushed the task out of the followers and transcripts the reader keeps.
   The record's part of the revision is read without the events' words (`TaskService.transcriptMarks`):
   the steers,
@@ -133,13 +166,31 @@ The transcript's lines (`CrewLine`, `src/shared/crewTranscript.ts`):
   Nothing inside the brief, the turn's added context or an attached file's preview is read as a steer, even words a later steer repeats, and a message quoting that context's words stays a message.
   A first prompt its receipt kept nothing for, such as one whose receipt was kept before receipts named their row, has no known boundary: it reads whole when no captain's message - the only kind that carries files - opens after the brief (`CAPTAIN_MESSAGE_OPENINGS`), and otherwise as the served brief alone, since neither quoted words nor clocks, which differ between computers, say what rode with it; nothing past the brief is read as delivered, and each steer reads as its own line where its record places it.
   A first prompt the served brief is not found in, such as one from before receipts were kept, ends its brief at the first captain's message opening (`CAPTAIN_MESSAGE_OPENINGS`) or matched steer instead.
-- The crewmate's own words, in the app's face.
+- The crewmate's own words,
+  in the app's face,
+  with the few marks crewmates write drawn as formatting (`readSaid`,
+  `SaidText`):
+  bold,
+  inline code,
+  fenced code blocks,
+  bulleted and numbered lists and headings,
+  in what it said and in the words it is still writing.
+  Every other mark stays the text it was, a pair of `**` closes only on its own line, and words with no mark read exactly as written.
 - Every call to a tool, in two lines: the tool's name, its target - a path in the working copy relative to it, a command, a page - and the line the crewmate wrote with the call, then what it answered, folded to its first line and a count a press opens.
   A task command such as `infinitary-browser-axi`, in the shell or in the tool that carries the app's commands under a sandbox policy, for an unsafe data reader or with no task channel (`app_command`), names only what it was asked to do (`infinitary-browser-axi fill`, `taskCommandShown`), never its other words, which may hold what a crewmate typed into a page (`docs/axi-commands.md`).
   The whole text is read on its own when the fold opens (`inf:tasks:crewmate:result`), so a long session's transcript stays small.
   A call with no answer reads `running…` in the running turn, else `no result`.
 - The app's own tools as blocks: a progress note's plan, a report with its headline that opens to its whole text, a card it put up with Show the card once the stage can show it or once it closed, and the pull request it opened, with its label and page from the record and its checks while the work is live.
   Show the card follows the shared `onStage` rule: a new card awaiting close-out has no button, while a replied-under card stays reachable; a minimized or collapsed card can still be brought back.
+  A command that runs one of them,
+  in the shell or in the tool that carries the app's commands,
+  draws the same block,
+  each of a line's several in turn (`lineCalls`,
+  `src/core/axi/lineCalls.ts`);
+  a line that also ran something else,
+  or that a plain reading cannot follow,
+  such as one with a pipe,
+  keeps its own call line too.
   Every other call to the app's own tools reads as a call.
 - What an edit or a write changed, drawn from the call's own arguments (`diffOf`): each replacement as the lines it took out and put in, with up to two lines it kept on either side, and a new file as its lines, bounded at 80 lines and the rest counted.
 - A picture a call's result holds - the browser's photograph of a page, a picture the crewmate read - shown small under the call, larger on a press; the transcript names it by ref and its bytes are read only when it shows (`inf:tasks:crewmate:picture`).
@@ -147,7 +198,14 @@ The transcript's lines (`CrewLine`, `src/shared/crewTranscript.ts`):
   A line the captain sent that the crewmate's session does not hold yet reads `queued` at the end, until a prompt carrying it reaches the crewmate; a closed task's never does, except one kept for a later turn that no prompt carried before the close, which reads never delivered (`undelivered`).
 - Where a turn was stopped and who stopped it, from the record's `interrupted` events, a compacted conversation, and a turn the model could not finish.
 
-It never shows the crewmate's thinking, a system prompt, sign-ins, usage or token counts, nor the client's own notices (a background command finishing, `[Request interrupted by user]`); every string is redacted as an Observe line is (`redactObserveText`).
+It never shows the crewmate's thinking,
+a system prompt,
+sign-ins,
+usage or token counts,
+nor the client's own notices (a background command finishing,
+`[Request interrupted by user]`);
+every string is redacted as an Observe line is (`hideObserveText`).
+Each secret hidden that way is a bar that shows its value on a press, here and in the task's saved reports ([`docs/private-details.md`](private-details.md), "Hidden secrets").
 The transcript keeps its newest 10,000 lines and counts the rest.
 It draws only the lines near its visible box, each measured as it draws, with the lines above and below standing as space of their height (`useWindowedRows`, [`docs/renderer.md`](renderer.md), "Long lists"), so a long session opens at its newest line as fast as a short one.
 It follows its end while the captain reads at its end, and stays where the captain scrolled otherwise, however short their scroll up, such as a slow trackpad stroke.
@@ -196,10 +254,18 @@ Published timeline events and their data omit this private field, and transcript
 Older events have no original caption, which is unknown rather than reconstructed from their rendered text.
 When the line passes one of the app's holds or tells the crewmate to go on without asking, the crewmate relays it with `needs_firstmate`, and the first mate records it as the captain's override with `from` as `crewmate-tab`, the words read from that steer (`docs/delivery-rigor.md`, "The holds").
 A Pi or Claude crewmate takes it at its next step inside the running turn; an idle one takes it as a new turn.
-A refused line keeps its draft, chips and notes and says why under the prompt, in the words the core or the view gave; a draft also survives the card hiding and showing again, in memory only.
+A line sent joins the transcript at the press, marked Sending… until the home shows it, and the box empties with it (`primitives/predicted-changes.md`).
+Sent before the transcript has been read, it stands there alone until the transcript arrives under it.
+A refused line leaves the transcript,
+brings its draft,
+chips and notes back to the box and says why under the prompt,
+in the words the core or the view gave;
+a draft also survives the card hiding and showing again,
+in memory only.
 
 ⌃C with the prompt focused, or Stop in the status line, is the captain's interrupt of the running turn (`inf:task:interrupt`, `CrewSteer.interruptFromCrewmateTab`), on the path the first mate's `interrupt_crewmate` takes: the task stays active and steerable, the interrupt is an `interrupted` event with `via: "crewmate-tab"`, and the turn's end writes the feed line every interrupt does.
-With no turn running it refuses.
+The status line reads as stopping from the press.
+With no turn running it refuses, and a refusal shows below the message box.
 Esc still hides the card; every other key in the prompt but the dictation key is the prompt's own.
 The dictation key records into the prompt while it has focus, at its caret, with the mark row and microphone lines under it, and Esc while it records abandons the recording before it hides anything (`docs/composer.md`, "Where the words go").
 The prompt's limit is a card reply's 4,000 characters: from 80% the count shows under it, and past it the too-long words show and Enter sends nothing.
@@ -218,9 +284,46 @@ A card does not know what the task's other cards hold, so Show Files from a card
 While the record shows a view the strip has no tab for, no tab reads as selected, the first tab holds the strip's Tab stop, and every tab, Info included, shows its view.
 Inside the Timeline tab the lanes are one Tab stop: the up and down arrows, Home and End move between lanes, and each lane reads its name and total.
 Inside the Files tab each card link, file row button, thumbnail and Listen button is a Tab stop, and Enter or Space acts on it.
-Inside the Crewmate tab the transcript is one Tab stop that scrolls by keys, each fold, Show the card and Stop are Tab stops, and the prompt takes Enter to send and ⌃C to interrupt.
+Inside the Crewmate tab the transcript is one Tab stop that scrolls by keys, each fold, hidden secret, Show the card and Stop are Tab stops, and the prompt takes Enter to send and ⌃C to interrupt.
 
 ## Tests
 
-`src/core/tasks/crewTranscript.test.ts` holds the transcript to both dialects, the senders, the queued line, redaction, pictures and diffs; `crewmateState.test.ts`, `taskTabs.test.ts` and `stackActions.test.ts` the window's side, `taskTabs.test.ts` the tab order, the Cards count, Show Timeline and Show Files; `src/shared/taskFiles.test.ts` the Files list's rule across every combination of what up to three cards hold, and `src/core/storage/cardHolds.test.ts` what a card row carries for it; `crewSteer.lanes.test.ts` the steer and the interrupt.
-`tests/e2e/task-crewmate.spec.ts` replays a closed task's session by keys (folds, a diff, a picture, the blocks, Show Info and Show Crewmate), types a line a mock Claude crewmate takes mid-turn and reports on, and stops a turn with ⌃C; `tests/e2e/task-browser-view.spec.ts` walks the three kinds of tab; `tests/e2e/task-timeline-tab.spec.ts` walks the Timeline tab from the strip and Show Timeline: every lane's total, the lanes by keys and a refused Show Timeline while it is shown; `tests/e2e/task-files-tab.spec.ts` walks the Files tab by keys from Show Files: the count, each item once under its card's link, the viewer's arrows, a recording playing, a clip's Listen, Save, Open and Save all across both cards, an open and a past card's link, Move a cursor and Select words refused on Files, and a task with no Files tab.
+`src/core/tasks/crewTranscript.test.ts` holds the transcript to both dialects,
+the senders,
+the queued line,
+redaction,
+pictures and diffs;
+`crewTranscript.property.test.ts` holds a read that keeps lines to what a new reader answers,
+over seeded random orders of changes to a task's sessions,
+record and working copy;
+`crewmateState.test.ts`,
+`taskTabs.test.ts` and `stackActions.test.ts` the window's side,
+`taskTabs.test.ts` the tab order,
+the Cards count,
+Show Timeline and Show Files;
+`src/shared/taskFiles.test.ts` the Files list's rule across every combination of what up to three cards hold,
+and `src/core/storage/cardHolds.test.ts` what a card row carries for it;
+`crewSteer.lanes.test.ts` the steer and the interrupt.
+`tests/e2e/task-crewmate.spec.ts` replays a closed task's session by keys (folds,
+a diff,
+a picture,
+the blocks,
+Show Info and Show Crewmate),
+types a line a mock Claude crewmate takes mid-turn and reports on,
+and stops a turn with ⌃C;
+`tests/e2e/task-browser-view.spec.ts` walks the three kinds of tab;
+`tests/e2e/task-timeline-tab.spec.ts` walks the Timeline tab from the strip and Show Timeline:
+every lane's total,
+the lanes by keys and a refused Show Timeline while it is shown;
+`tests/e2e/hidden-secrets.spec.ts` shows hidden secrets in the Crewmate tab and in a saved report;
+`tests/e2e/task-files-tab.spec.ts` walks the Files tab by keys from Show Files:
+the count,
+each item once under its card's link,
+the viewer's arrows,
+a recording playing,
+a clip's Listen,
+Save,
+Open and Save all across both cards,
+an open and a past card's link,
+Move a cursor and Select words refused on Files,
+and a task with no Files tab.

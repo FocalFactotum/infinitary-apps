@@ -9,6 +9,7 @@ Cada problema abaixo começa com as palavras que o Infinitary mostra para você.
 
 Aguarde enquanto as etapas avançam. Após 30 segundos na mesma etapa ou 3 minutos no total, tente reiniciar. Se não funcionar, tente iniciar aqui.
 Se a janela indicar que a conexão local foi recusada após a inicialização, confira se o software de segurança permite conexões locais do Infinitary.
+Em um Mac, se esta janela disser que seu imediato não conseguiu continuar rodando em segundo plano, pressione Iniciar aqui para executá-lo nesta janela. Depois abra Ajustes do Sistema › Geral › Itens de Início e ative o Infinitary se estiver desativado. Ele pode aparecer como Infinitary Labs, Inc.
 
 Copiar detalhes inclui até 50 linhas de run.log. Relatar este problema abre um rascunho para revisar e enviar com uma conta do GitHub.
 Confira se há dados privados no registro copiado antes de compartilhar. O rascunho público no GitHub não inclui o registro.
@@ -40,7 +41,7 @@ Para continuar antes:
 - Peça ao seu imediato para passar o trabalho para outro modelo, ou [troque você mesmo o modelo da tarefa](/pt-br/tasks-and-crewmates/#switch-a-tasks-model).
 
 Ajustes → **Inteligência** mostra quanto resta da franquia de cada plano, e quando ela renova.
-Para o Claude e o Codex, **Continuar com créditos** deixa uma conta seguir usando créditos configurados com seu provedor.
+Para o Claude, o Codex e o OpenCode Go, **Continuar com créditos** deixa uma conta seguir usando créditos configurados com seu provedor.
 
 ## Seu imediato não está respondendo {#your-first-mate-is-not-answering}
 
@@ -68,6 +69,10 @@ Outras palavras em uma tarefa dizem o que a retém:
 - “Bloqueada por outra tarefa”: ela começa assim que aquela tarefa terminar.
 - “Aguardando enquanto outra tarefa trabalha”: aquele Mac está com pouca memória e começa uma tarefa por vez, então esta começa sozinha assim que a tarefa que trabalha lá pausar ou terminar.
 - “Aguardando” e algo fora do app, como a versão de outro projeto: uma parte de um plano aprovado começa quando isso chegar.
+
+Uma tarefa na fila que espera só porque nenhum computador tem memória ou processadores livres suficientes oferece **Iniciar agora** no menu e no registro da tarefa.
+O app pergunta uma vez, dizendo qual é o computador e o que falta nele, e então inicia a tarefa lá mesmo assim.
+Você também pode dizer ao seu imediato para iniciá-la mesmo assim.
 
 ## As verificações falharam em uma solicitação de pull {#the-checks-failed-on-a-pull-request}
 
@@ -145,6 +150,8 @@ Isso acontece quando um programa que um tripulante executa alcança arquivos que
 O trabalho do Infinitary raramente precisa de dados de outros apps, então **Não Permitir** costuma ser suficiente para essa pergunta.
 
 O programa espera até que alguém naquele Mac responda.
+Se ninguém estiver usando aquele Mac, o Infinitary encerra o programa depois de dois minutos ou um pouco mais e diz o motivo ao tripulante, para que ele siga por outro caminho.
+O tripulante só pergunta a você em um cartão quando o trabalho dele precisa daquela pasta.
 A tarefa dele diz “Aguardando o macOS”, com o Mac, o programa e o que ele quer ler.
 Na aba **Info** da tarefa, **Parar o comando** encerra esse programa e não permite nada.
 Em outro Mac, **Abrir Compartilhamento de Tela** abre a tela daquele Mac para você responder, se ele permitir o Compartilhamento de Tela.
@@ -158,6 +165,16 @@ Para usar uma assinatura do Claude, instale primeiro o Claude Code nesse computa
 Sem ele, o Infinitary diz “O Claude Code não está instalado neste computador. Instale-o para usar o Claude aqui.”
 Se o seu for antigo demais, ele diz a versão necessária e pede para rodar `claude update`.
 Em outro computador, o Claude Code faz login lá por conta própria: faça login nele lá uma vez, e o Infinitary usa esse login.
+
+## Os comandos não chegam à rede pelo seu proxy {#commands-cannot-reach-the-network-through-your-proxy}
+
+O Infinitary usa o proxy com que é iniciado, como quando você o abre em um terminal onde `HTTPS_PROXY` está definido.
+Seu imediato e os comandos que os tripulantes executam recebem então `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` e `NO_PROXY`, e os endereços do mesmo computador são acessados sem o proxy.
+As solicitações do próprio Infinitary só passam por ele quando você também define `NODE_USE_ENV_PROXY=1`.
+Para adicionar, mudar ou remover o proxy, pressione **Parar** em Ajustes → **Geral**, encerre o Infinitary e inicie-o de novo com o proxy que quiser, ou sem nenhum.
+**Abrir ao fazer login** usa o proxy da última vez que você mesmo o iniciou, se havia um.
+Outro computador que executa trabalho usa o proxy que estava definido nele quando entrou.
+Os comandos executados em um contêiner e o navegador da tripulação não usam esse proxy.
 
 ## Ainda com problemas {#still-stuck}
 

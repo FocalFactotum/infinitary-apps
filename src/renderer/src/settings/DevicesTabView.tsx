@@ -6,17 +6,19 @@ import {
   ownNameOf,
   wordedDeviceLabel,
 } from "@shared/devices";
+import { FACT_GAP } from "@shared/factGap";
 import { type MoveLeave, moveCandidates, runFixedFor } from "@shared/firstMateRoles";
 import { formatNumber } from "@shared/i18n/format";
 import * as m from "@shared/i18n/messages.generated";
 import type { RemoteKind } from "@shared/remoteAccess";
 import { remoteAllowsLine } from "@shared/remoteAccessWords";
+import { tailscaleHostname } from "@shared/tailscale";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { MacPrompt, MacQuestions } from "../devices/MacPrompt";
 import { addOpen, RemoteAllowsNotice } from "./remoteAllows";
 import "../accounts/connectChips.css";
 import { useShellStore } from "../app/store";
-import { RowMenu } from "../design";
+import { RowMenu, WorkingMark } from "../design";
 import { thisDesktop } from "../design/core/desktop";
 import { AdminStep } from "../devices/AdminStep";
 import { useFirstMateName, useHereAs } from "../devices/useFirstMatePlace";
@@ -44,15 +46,16 @@ import { DirectedLine } from "./DirectedLine";
 import { readTailnets } from "./deviceTailnet";
 import { HomeMoveQuestion, useHomeMove } from "./HomeMove";
 import { ThisComputerAlone } from "./LocalTailscaleRow";
-import { StandbyQuestion, useStandbyViews } from "./Standby";
+import { StandbyQuestion, useStandbySave } from "./Standby";
 import { KeepHomeQuestion } from "./TakeOverSection";
 import { TakeoverAddresses } from "./TakeoverAddresses";
 import { WorkHoursLine } from "./WorkHoursLine";
 import "./devices.css";
 import { AddedAddresses } from "./AddedAddresses";
 import { BrowsersSection } from "./BrowsersSection";
+import { useOwnComputerSave } from "./devicesSave";
 import type { DevicesTabViewProps } from "./devicesState";
-import { thisFacts, useOwnComputerNames } from "./ownComputerNames";
+import { thisFacts } from "./ownComputerNames";
 import { SECTION_GAP, SectionLabel, SettingError } from "./settingRows";
 import { WhileItWorks } from "./WhileItWorks";
 
@@ -116,9 +119,16 @@ export function DevicesTabView(
   const { addresses, busy, problem } = props;
   const devices = props.devices;
   const firewall = homeFirewallOf(addresses);
+  const browserFirewall = addresses?.browserFirewall;
+  // An open browser link at the door's port, whose panel then holds what may keep a browser out.
+  const [browserLinkAtPort, setBrowserLinkAtPort] = useState(false);
+  const [openToAnyone, setOpenToAnyone] = useState<string | null>(null);
   const homeMove = useHomeMove(devices, canMove);
   const reveal = usePanelReveal(props);
-  const standbyViews = useStandbyViews();
+  const copies = useStandbySave();
+  const standbyViews = copies.views;
+  const keptAt = (deviceId: string) =>
+    copies.saved.standbys.find((view) => view.deviceId === deviceId);
   const standbys = new Map(standbyViews.standbys.map((view) => [view.deviceId, view]));
   const [standbyAsking, setStandbyAsking] = useState<string | null>(null);
   useEffect(() => {
@@ -130,7 +140,7 @@ export function DevicesTabView(
       id === THIS_ROW || devices.some((device) => device.id === id) ? id : null,
     );
   }, [devices]);
-  const [ownNames, readOwnNames] = useOwnComputerNames(devices);
+  const { names: ownNames, edits: ownEdits } = useOwnComputerSave(props.savedDevices ?? devices);
   const home = firstMateName ?? m.settingsDevicesThisComputerAlone();
   const localUsers = devices.filter((device) => deviceRunsWork(device.kind) && device.onThisMac);
   const peers = devices.filter((device) => !localUsers.includes(device));
@@ -214,7 +224,8 @@ export function DevicesTabView(
       runs: false,
       standby,
       now: props.now,
-      onRun: (on) => window.infinitary.devices.standby.name(device.id, on),
+      onRun: (on) => copies.keep(device.id, on),
+      asked: copies.asked?.includes(device.id) === true,
       onMove: moveTo,
       onReady: () => ask(setStandbyAsking)(device.id),
     };
@@ -227,7 +238,7 @@ export function DevicesTabView(
       label={ownLabel}
       awake={ownNames?.awake}
       scheduler={ownNames?.scheduler}
-      onChanged={readOwnNames}
+      onTurn={ownEdits.setScheduler}
     />
   );
   const ownRow =
@@ -236,10 +247,8 @@ export function DevicesTabView(
         row={THIS_ROW}
         ownName={ownNames.name}
         shown={ownNames.chosen ?? ownNames.name}
-        onClose={(saved) => {
-          if (saved) readOwnNames();
-          setRenaming(null);
-        }}
+        onSave={ownEdits.rename}
+        onClose={() => setRenaming(null)}
       />
     ) : (
       <div className="fm-devices-row" data-device-row={THIS_ROW}>
@@ -405,15 +414,17 @@ export function DevicesTabView(
                   computerId={null}
                   device={ownLabel}
                   hours={ownNames?.workHours}
-                  onSaved={readOwnNames}
+                  onSave={ownEdits.setHours}
                 />
               )}
               {renaming !== THIS_ROW && ownWhile}
               <AdminStep source={{ kind: "linger" }} />
-              <WaysSection {...props} />
-              {firewall && !panelForAnotherComputer(props.panel) && (
-                <FirewallLine firewall={firewall} under="address" />
-              )}
+              <WaysSection {...props} openToAnyone={openToAnyone} />
+              <FirewallLine
+                firewall={panelForAnotherComputer(props.panel) ? undefined : firewall}
+                browsers={browserLinkAtPort ? undefined : browserFirewall}
+                under="address"
+              />
               <AddedAddresses addresses={addresses} />
               {localUsers.length > 0 && (
                 <div className="fm-devices-local-users">{m.settingsDevicesLocalUsers()}</div>
@@ -438,6 +449,7 @@ export function DevicesTabView(
                     ownName: undefined,
                   })}
                   shown={wordedDeviceLabel(device)}
+                  onSave={async (name) => props.edits?.of(device.id).rename(name)}
                   onClose={() => setRenaming(null)}
                 />
               ) : (
@@ -450,6 +462,7 @@ export function DevicesTabView(
                     onAskCarry={props.onAskCarry ? ask(props.onAskCarry) : undefined}
                     onAskChangeAddress={ask(props.onAskChangeAddress)}
                     standby={standbys.get(device.id)}
+                    keptCopy={keptAt(device.id) !== undefined}
                     firstMate={firstMateOf(device)}
                     onAskRename={ownNames ? ask(setRenaming) : undefined}
                     askAbility={
@@ -494,7 +507,8 @@ export function DevicesTabView(
                   {canMove && standbyAsking === device.id && (
                     <StandbyQuestion
                       device={device}
-                      view={standbys.get(device.id)}
+                      view={keptAt(device.id)}
+                      onStop={() => copies.keep(device.id, false)}
                       onClose={() => setStandbyAsking(null)}
                     />
                   )}
@@ -509,7 +523,7 @@ export function DevicesTabView(
                 </>
               )}
               {selectedPeer && !fromAView && standbys.has(device.id) && (
-                <TakeoverAddresses key={device.id} deviceId={device.id} observed={standbyViews} />
+                <TakeoverAddresses key={device.id} deviceId={device.id} observed={copies.saved} />
               )}
             </Fragment>
           ))}
@@ -531,7 +545,9 @@ export function DevicesTabView(
               key={device.id}
               onClick={() => select(device.id)}
             >
-              {wordedDeviceLabel(device)} · {m.settingsDevicesShowProgress()}
+              {wordedDeviceLabel(device)}
+              {FACT_GAP}
+              {m.settingsDevicesShowProgress()}
             </button>
           ))}
         {props.adding
@@ -578,6 +594,7 @@ export function DevicesTabView(
               <span>{m.settingsDevicesAddUser()}</span>
             </button>
           )}
+          {busy === "link" && <WorkingMark />}
         </div>
         {props.askingAddress && !props.packageUpdate && (
           <AddressQuestion {...props} onMake={reveal.onMake} />
@@ -586,7 +603,14 @@ export function DevicesTabView(
         {props.passwording && <PasswordQuestion question={props.passwording} {...props} />}
         {props.leaving && <LeaveQuestion question={props.leaving} {...props} />}
       </div>
-      <BrowsersSection fromAView={fromAView} />
+      <BrowsersSection
+        fromAView={fromAView}
+        firewall={browserFirewall}
+        onLinkAtPort={setBrowserLinkAtPort}
+        onOpenToAnyone={setOpenToAnyone}
+        tailscale={props.tailscale ?? null}
+        deviceName={ownNames ? tailscaleHostname(ownNames.chosen ?? ownNames.name) : null}
+      />
     </div>
   );
 }

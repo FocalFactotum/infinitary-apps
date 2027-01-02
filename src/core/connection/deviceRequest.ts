@@ -11,8 +11,11 @@ import {
   isWorkInvokeChannel,
   PERSON_HERE_CHANNELS,
 } from "@shared/ipc";
+import type { RepoView } from "@shared/repos";
+import { CLOUD } from "@shared/runsIn";
 import type { BrowserViewer } from "../browser/browserViews";
 import type { CoreActor, CoreDispatch } from "../dispatcher";
+import { asMade } from "../dispatcher/onceOnDisk";
 import type { LoopbackEnds } from "../placed/loopbackCaller";
 import { atOnce, inTurns, type Parts } from "../turnParts";
 import { whileAnswering } from "./answerNote";
@@ -30,17 +33,20 @@ import {
 import type { Client } from "./connectionState";
 import type { ConnectionOptions, PairedDevice } from "./connectionTypes";
 import { grokPicturesFor } from "./grokPicturesCompatibility";
-import { answerPieces, type Outcome, refusalText, resultParts } from "./heldAnswers";
+import { answerPieces, type Outcome, passingText, refusalText, resultParts } from "./heldAnswers";
 import { keptFilesSavedFor } from "./keptFilesCompatibility";
 import { liveVoiceCatalogFor } from "./liveVoiceCatalogCompatibility";
 import { liveVoiceGeminiListFor } from "./liveVoiceGeminiListCompatibility";
+import { liveVoiceOpenAiKeyFor } from "./liveVoiceOpenAiKeyCompatibility";
 import { liveVoiceSampleFor } from "./liveVoiceSampleCompatibility";
 import { liveVoiceSourcesFor } from "./liveVoiceSourcesCompatibility";
 import { liveVoiceStyleFor } from "./liveVoiceStyleCompatibility";
 import { liveVoiceTriedFor } from "./liveVoiceTriedCompatibility";
+import { mineItemsFor } from "./mineItemsCompatibility";
 import type { FrameAbout } from "./outbox";
 import { phoneNamed } from "./phoneNamed";
-import { reposFor } from "./projectFileCompatibility";
+import { mayLeaveCloud, reposFor } from "./projectFileCompatibility";
+import type { RequestOutcomes } from "./requestOutcomes";
 import { draftsFor } from "./reviewModelDraftCompatibility";
 import { secretConsumersFor } from "./secretConsumersCompatibility";
 import { readRequest } from "./stagedText";
@@ -84,7 +90,7 @@ function* answerParts(
     const value = terminalStepFor(outcome.value, reads);
     if (value !== outcome.value) pieces = yield* answerPieces(channel, value);
   }
-  return yield* resultParts(id, pieces, held);
+  return yield* resultParts(id, pieces, held, outcome.unconfirmed);
 }
 
 /** What answering a device's request reaches of the connection's run. */
@@ -111,7 +117,19 @@ export type RequestAnswerSeams = {
   weigh: (channel: string, args: unknown, wholeBytes: number) => void;
   viewerOf: (client: Client) => BrowserViewer;
   homeName: () => string | undefined;
+  /** What became of each request a view named (`request-outcomes`). */
+  outcomes: RequestOutcomes;
 };
+
+/** A view asks what became of a message whose answer was lost (docs/connection.md, "A message whose answer was lost"). */
+export function answerOutcome(
+  client: Client,
+  asked: Extract<ClientFrame, { t: "outcome" }>,
+  { outcomes, send }: Pick<RequestAnswerSeams, "outcomes" | "send">,
+): void {
+  if (client.role !== "view") return;
+  outcomes.tell(client.device.id, asked.of, asked.id, (told) => send(client, told, "result"));
+}
 
 /**
  * A device's request (docs/connection.md, "Requests"): read in this home's
@@ -138,14 +156,21 @@ export async function answerRequest(
     weigh,
     viewerOf,
     homeName,
+    outcomes,
   } = seams;
+  const settled =
+    asked.once && client.role === "view" ? outcomes.take(client.device.id, asked.once) : undefined;
+  // Its view was told it never arrived, or it already arrived: carrying it out would do it twice.
+  if (settled === null) return;
   // Read in this home's own spelling, whichever the device wrote, with each string sent ahead in place.
   const { frame, refused } = readRequest(client, asked, ownChannel, CORE_CHANNELS);
   // A channel the device made up is never noted (`whileAnswering`).
   const noted = <T>(make: () => T): T => (refused ? make() : whileAnswering(frame.channel, make));
   // Written and sent on this turn, so nothing pushed after an answer was read goes ahead of it,
-  // but for the answers whose reader takes that in (`OVER_TURNS`).
-  const reply = async (outcome: Outcome, reads?: TerminalStepReads) => {
+  // but for the answers whose reader takes that in (`OVER_TURNS`). A click's short answer may go ahead
+  // of what was pushed before it, and names the newest of those (`after`).
+  const reply = async (answered: Outcome, reads?: TerminalStepReads) => {
+    let outcome = answered;
     let answer: { text: string; wholeBytes: number };
     try {
       const parts = answerParts(frame.id, frame.channel, outcome, frame.held, reads);
@@ -154,11 +179,15 @@ export async function answerRequest(
         : noted(() => atOnce(parts));
     } catch {
       const error = `The answer to ${frame.channel} could not be sent.`;
-      answer = atOnce(answerParts(frame.id, frame.channel, { ok: false, error }, undefined));
+      outcome = { ok: false, error };
+      answer = atOnce(answerParts(frame.id, frame.channel, outcome, undefined));
     }
     noted(() => {
+      settled?.(answer.text);
       if (outcome.ok) weigh(frame.channel, frame.args, answer.wholeBytes);
-      send(client, answer.text, answerAbout(frame.channel));
+      const about = answerAbout(frame.channel, outcome);
+      const after = about === "click" ? client.out.clickPasses : undefined;
+      send(client, after === undefined ? answer.text : passingText(answer.text, after), about);
       if (client.catchUp?.answered(frame.channel, answer.text)) settleCatchUp(client);
     });
   };
@@ -229,12 +258,27 @@ export async function answerRequest(
     // desktop adapter stamps, with the contract's reach as the limit, so
     // the words it types are his own words (the captain's pick, FI3-709).
     // A computer that runs work asks as itself, by the pairing it proved.
-    const answered = await dispatch(
+    let unconfirmed = false;
+    const leaving =
+      client.role === "view" ? mayLeaveCloud(channel, frame.args, client.changes) : undefined;
+    if (leaving !== undefined) {
+      const repos = (await dispatch("inf:repos:list", [], actor)) as readonly RepoView[];
+      if (repos.find((repo) => repo.id === leaving)?.runsOn === CLOUD)
+        await dispatch("inf:devices:runs-on", [leaving, null], actor);
+    }
+    const answer = dispatch(
       channel,
       frame.args,
       actor,
       client.role === "view" ? viewerOf(client) : undefined,
     );
+    // A view shows the change made and says the rest. A computer that runs work keeps what
+    // it told until the home holds it, so for it an unconfirmed save stays a refusal.
+    const answered = await (client.role === "view"
+      ? asMade(answer, () => {
+          unconfirmed = true;
+        })
+      : answer);
     const looked = lookFor(
       channel,
       channel.startsWith("inf:cards")
@@ -259,9 +303,17 @@ export async function answerRequest(
                             channel,
                             liveVoiceGeminiListFor(
                               channel,
-                              secretConsumersFor(
+                              liveVoiceOpenAiKeyFor(
                                 channel,
-                                keptFilesSavedFor(channel, answered, client.changes),
+                                secretConsumersFor(
+                                  channel,
+                                  keptFilesSavedFor(
+                                    channel,
+                                    mineItemsFor(channel, answered, client),
+                                    client.changes,
+                                  ),
+                                  client.changes,
+                                ),
                                 client.changes,
                               ),
                               client.changes,
@@ -302,7 +354,7 @@ export async function answerRequest(
       homeName(),
     );
     await reply(
-      { ok: true, value: kinds },
+      { ok: true, value: kinds, unconfirmed },
       client.role === "view" ? terminalReadsOf(client) : undefined,
     );
   } catch (error) {

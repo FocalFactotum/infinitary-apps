@@ -1,5 +1,5 @@
 import type { AddedItem } from "@shared/addedItems";
-import { addedStateLine } from "@shared/addedItemWords";
+import { addedFromLine, addedStateLine } from "@shared/addedItemWords";
 import * as m from "@shared/i18n/messages.generated";
 import type React from "react";
 import { useShellStore } from "../app/store";
@@ -28,14 +28,12 @@ export function AddedLines({
   page?: string | undefined;
 }) {
   const line = addedStateLine(added);
-  const [before, after = ""] = m
-    .settingsAddedFrom({ ...added, source: SOURCE_MARK })
-    .split(SOURCE_MARK);
+  const [before, after = ""] = addedFromLine({ ...added, source: SOURCE_MARK }).split(SOURCE_MARK);
   return (
     <>
       <div data-added-from="" style={{ ...QUIET, overflowWrap: "anywhere" }}>
         {page === undefined ? (
-          m.settingsAddedFrom(added)
+          addedFromLine(added)
         ) : (
           <>
             {before}
@@ -70,12 +68,15 @@ export function AddedPress({
   name,
   added,
   disabled,
+  updating,
   update,
   turnOn,
 }: {
   name: string;
   added: AddedItem;
   disabled: boolean;
+  /** Its Update is with the first mate's computer. */
+  updating: boolean;
   update: () => void;
   turnOn: () => void;
 }) {
@@ -100,6 +101,7 @@ export function AddedPress({
       data-added-update={added.id}
       aria-label={m.settingsAddedUpdateNamed({ name, version: added.update })}
       disabled={disabled}
+      pending={updating}
       onClick={update}
     >
       {m.settingsAddedUpdate()}
@@ -124,13 +126,11 @@ export async function updateAdded(id: string): Promise<void> {
 export function RemoveAsk({
   name,
   question,
-  saving,
   remove,
   keep,
 }: {
   name: string;
   question: string;
-  saving: boolean;
   remove: () => void;
   keep: () => void;
 }) {
@@ -155,17 +155,10 @@ export function RemoveAsk({
       }}
     >
       <span style={{ fontSize: "var(--text-sm)" }}>{question}</span>
-      <Button
-        size="sm"
-        variant="danger"
-        data-runbook-remove-confirm=""
-        pending={saving}
-        disabled={saving}
-        onClick={remove}
-      >
+      <Button size="sm" variant="danger" data-runbook-remove-confirm="" onClick={remove}>
         {m.settingsRunbooksRemoveConfirm()}
       </Button>
-      <Button size="sm" variant="secondary" disabled={saving} onClick={keep}>
+      <Button size="sm" variant="secondary" onClick={keep}>
         {m.settingsRunbooksRemoveKeep()}
       </Button>
     </fieldset>

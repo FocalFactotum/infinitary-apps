@@ -1,5 +1,6 @@
 import { windowFrameText } from "@shared/browserFrames";
 import { CARD_FILE_PIECE_BYTES } from "@shared/cardFiles";
+import { FACT_GAP } from "@shared/factGap";
 import {
   type FileView,
   type FileViewAnswer,
@@ -20,6 +21,7 @@ import {
   NO_DRAG,
   tabRing,
   useViewerFade,
+  useViewerKeys,
   VIEWER_ICON,
   ViewerShell,
 } from "../design/cards/ViewerShell";
@@ -224,24 +226,19 @@ export function FileViewer({
     [close, view, pages, media, failed, command, pressPlay, seek],
   );
 
-  useEffect(() => {
-    if (leaving) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const over =
-        event.target instanceof HTMLElement ? event.target.closest('[role="dialog"]') : null;
-      if (over && over !== dialogRef.current) return;
-      if (event.key === "Tab") {
-        if (tabRing(event, dialogRef.current)) event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (!onKey(event.key, event.shiftKey, event.target)) return;
-      event.preventDefault();
+  useViewerKeys(leaving, (event) => {
+    const over =
+      event.target instanceof HTMLElement ? event.target.closest('[role="dialog"]') : null;
+    if (over && over !== dialogRef.current) return;
+    if (event.key === "Tab") {
+      if (tabRing(event, dialogRef.current)) event.preventDefault();
       event.stopPropagation();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [leaving, onKey]);
+      return;
+    }
+    if (!onKey(event.key, event.shiftKey, event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
 
   // What the frame says, from its own window alone and only in the bridge's shapes.
   useEffect(() => {
@@ -303,7 +300,7 @@ export function FileViewer({
     kind === "pdf" && pages ? (
       <>
         <span dir="ltr">{`${formatNumber(pages.page)} / ${formatNumber(pages.pages)}`}</span>
-        {` · ${formatNumber(Math.round(pages.zoom * 100))}%`}
+        {`${FACT_GAP}${formatNumber(Math.round(pages.zoom * 100))}%`}
       </>
     ) : (kind === "video" || kind === "sound") && media ? (
       clock(media.duration)

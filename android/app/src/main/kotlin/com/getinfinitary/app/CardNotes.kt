@@ -144,6 +144,16 @@ internal class CardNotes(private val cardId: String, private val drafts: PhoneCa
         if (picked.note["span"] != null) body()?.annotate(pointAt && shown, queue, null, clear = true)
     }
 
+    /**
+     * The editor's Cancel, or Escape on an empty comment: a text note's words leave the selection too, as the iPhone's do,
+     * so the next long press beside them is not taken as a press on a selection still there (INF-19379).
+     */
+    fun cancel() {
+        val picked = pick ?: return
+        pick = null
+        if (picked.note["span"] != null) body()?.annotate(pointAt && shown, queued, null, clear = true)
+    }
+
     fun remove(note: JsonElement) {
         drafts.note(cardId, PhoneCardNotes.removing(note, queued))
         if (pick?.let { PhoneCardNotes.same(it.note, note) } == true) pick = null
@@ -316,7 +326,7 @@ internal fun QueuedNotes(
         onFollowed()
     }
     Column(Modifier.fillMaxWidth().bringIntoViewRequester(inView).padding(bottom = PhoneTheme.space2), verticalArrangement = Arrangement.spacedBy(PhoneTheme.space2)) {
-        Text(PhoneCardWords.queuedNotes(notes.size), style = PhoneFonts.mono, color = palette.accent, modifier = Modifier.testTag("queued-notes-count"))
+        Text(PhoneCardWords.queuedNotes(notes.size), style = PhoneFonts.caption, color = palette.accent, modifier = Modifier.testTag("queued-notes-count"))
         for (note in notes) {
             NoteRow(note, queued = true, commentLines = 2, modifier = Modifier.testTag("queued-note"), label = { words ->
                 Text(words, style = PhoneFonts.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)

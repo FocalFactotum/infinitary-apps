@@ -5,6 +5,7 @@ import type {
   MoveProgress,
   MoveRefusal,
 } from "@core/folderMove/move";
+import { FACT_GAP } from "@shared/factGap";
 import { formatDateTime, formatNumber } from "@shared/i18n/format";
 import * as m from "@shared/i18n/messages.generated";
 
@@ -176,7 +177,7 @@ export function workingLive(progress: MoveProgress, clock?: MoveClock): string {
   return `<ol class="steps">${steps}</ol>
         <p class="doing">${doing}</p>
         <div class="bar" aria-hidden="true"><div style="width: ${(fillOf(progress) * 100).toFixed(1)}%"></div></div>
-        <p class="counts">${escapeHtml(counts.join(" · "))}</p>
+        <p class="counts">${escapeHtml(counts.join(FACT_GAP))}</p>
         ${why ? `<p class="why">${escapeHtml(why)}</p>` : ""}`;
 }
 
@@ -332,7 +333,7 @@ export const HAND_OVER_CSS = `
   .note { font-size: var(--text-sm); color: var(--fg-3); margin-top: var(--space-5); }
   .steps { list-style: none; margin: 0 0 var(--space-5); padding: 0; display: grid; gap: var(--space-2); color: var(--fg-3); }
   .steps li { display: flex; align-items: center; gap: var(--space-3); }
-  .steps li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--line-2); box-sizing: border-box; flex: none; }
+  .steps li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--field-line, var(--line-2)); box-sizing: border-box; flex: none; }
   .steps li.done::before { background: var(--ok-dim); border-color: var(--ok); }
   .steps li.current { color: var(--fg-1); }
   .steps li.current::before { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
@@ -340,7 +341,7 @@ export const HAND_OVER_CSS = `
   .counts { font-size: var(--text-sm); color: var(--fg-2); font-variant-numeric: tabular-nums; margin: var(--space-3) 0 var(--space-5); min-height: 1lh; }
   .why { font-size: var(--text-sm); color: var(--fg-3); margin-bottom: 0; }
   #leave .note { margin-bottom: var(--space-3); }
-  .bar { height: 3px; border-radius: var(--radius-pill); background: var(--line-1); overflow: hidden; }
+  .bar { height: 3px; border-radius: var(--radius-pill); background: var(--field-line, var(--line-1)); overflow: hidden; }
   .bar > div { height: 100%; background: var(--accent); transition: width var(--dur-fast) var(--ease-drift); }
   .folders { margin: 0 0 var(--space-5); padding: 0; display: grid; gap: var(--space-3); }
   .folders > div { display: flex; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--line-1); border-radius: var(--radius-m); }

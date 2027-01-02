@@ -85,7 +85,7 @@ const GOAL = "Change the meter's export so old readers still open it.";
 const BRIEFS: readonly (string | undefined)[] = [
   undefined,
   `${GOAL}\n\nCurrent task policies: {"delivery":{"value":"direct-pr","source":"project"}}.`,
-  `${GOAL}\n\n${alreadyAllowedWords({ allowances: [TAKEN] }, "crewmate", "github_write")}`,
+  `${GOAL}\n\n${alreadyAllowedWords({ allowances: [TAKEN] }, "crewmate", "infinitary-forge-axi write")}`,
 ];
 
 function firstTurn(
@@ -151,12 +151,12 @@ describe("#1523: every replacing conversation reads the task's current list", ()
     const tasks = {
       get: () => undefined,
       byKey: () => undefined,
-      graph: { escalatedFrom: () => [] },
-      capture: { handedOver: () => [] },
+      graph: { escalatedFrom: () => [], ancestors: () => [] },
+      capture: { handedOver: () => [], card: () => undefined },
       policiesOf: () => POLICIES,
     };
     const review = { id: "t-review", shape: { kind: "review" } } as unknown as TaskRecord;
-    const now = restartStanding(tasks, review);
+    const now = restartStanding(tasks, review, { forTask: () => [] });
     expect(now).toBeUndefined();
     const brief = BRIEFS[2] as string;
     const restart = conversationRestartWake({

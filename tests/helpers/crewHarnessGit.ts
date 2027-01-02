@@ -17,6 +17,7 @@ import {
   type ForgeCheckState,
   ForgeError,
   type ForgePull,
+  type ForgePullOptions,
   type ForgeReadiness,
   type MergeAnswer,
 } from "@core/forge";
@@ -25,6 +26,7 @@ import { ChangePresentations } from "@core/orchestrator/changePresentations";
 import type { LineageFacts } from "@core/orchestrator/mergeAuthorization";
 import type { SessionSpec } from "@core/session/session";
 import { seedTask } from "@core/tasks/seedTask";
+import { TaskService } from "@core/tasks/taskService";
 import type { Card } from "@shared/cards";
 import type { CheckChangeInput } from "@shared/checkRepair";
 import { expect, vi } from "vitest";
@@ -57,6 +59,26 @@ export function gitRepo(name = "meterlab") {
     "init",
   ]);
   return { dir, name, dispose: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/**
+ * Waits, inside a case, for every closed task's working copy to be parked in the warm pool, and
+ * fails on a copy that stays: the record reads closed before the close retires the copy. The
+ * harness holds the end of every case for the park itself (`setup`), so only a case that reads
+ * what a close left needs this.
+ */
+export async function closedCopiesParked({
+  tasks,
+  realWorkspace,
+}: Pick<ReturnType<typeof setup>, "tasks" | "realWorkspace">): Promise<void> {
+  if (!realWorkspace) throw new Error("The harness has no real workspace.");
+  const unparked = () =>
+    tasks
+      .list()
+      .filter((task) => TaskService.isClosed(task) && task.workspaceState === "present")
+      .map((task) => task.title);
+  await vi.waitFor(() => expect(unparked()).toEqual([]), { timeout: 4000 });
+  await realWorkspace.poolSettled();
 }
 
 /** The host's refusal of the kept merge for a conflict, as GitHub words it. */
@@ -206,7 +228,7 @@ export class KeptForge implements Forge {
   openNumbers = new Set<number>();
   /** Pull requests the host cannot read (INF-2546). */
   unreadable = new Set<number>();
-  async pull(number: number): Promise<ForgePull> {
+  async pull(number: number, options?: ForgePullOptions): Promise<ForgePull> {
     if (this.unreadable.has(number))
       throw new ForgeError("transient", `GitHub answered 502 to GET /repos/o/r/pulls/${number}`);
     if (this.openNumbers.has(number))
@@ -227,6 +249,7 @@ export class KeptForge implements Forge {
       base: "main",
       readiness: this.readiness,
       ...(this.review ? { review: this.review } : {}),
+      ...(options?.approvals ? { approvals: { by: [], changesBy: [] } } : {}),
       ...(this.mergeNamesNoVersion ? { mergeNamesNoVersion: true as const } : {}),
       ...(this.referencedBranch
         ? { branch: this.referencedBranch, headRepo: "o/r", title: "fix: ship the meter" }
@@ -298,8 +321,7 @@ export async function approved(
     routedModel?: import("./crewHarness").SetupExtras["routedModel"];
     reviewerChooser?: import("./crewHarness").SetupExtras["reviewerChooser"];
     reviewerModels?: import("./crewHarness").SetupExtras["reviewerModels"];
-    /** Each runtime's app-tool commands switch, and the task channel that grants them (INF-9584 part 6). */
-    appToolCommands?: import("./crewHarness").SetupExtras["appToolCommands"];
+    /** The task channel that grants a crewmate's shell the app's commands (INF-9584 part 6). */
     taskCommands?: import("./crewHarness").SetupExtras["taskCommands"];
     /** What the merge card asks the captain to do after the merge (INF-5396 finding 1). */
     requiredActions?: import("@shared/requiredActions").RequiredAction[];
@@ -326,6 +348,8 @@ export async function approved(
     /** The decision model's merge question and the files it reads (INF-15301). */
     mergeDecision?: import("./crewHarness").SetupExtras["mergeDecision"];
     copiesOf?: import("./crewHarness").SetupExtras["copiesOf"];
+    /** The directions store whose changes the crew follows. */
+    knowledge?: import("./crewHarness").SetupExtras["knowledge"];
   } = {},
 ) {
   const forge = new KeptForge(where.kind);
@@ -403,7 +427,6 @@ export async function approved(
     ...(where.routedModel ? { routedModel: where.routedModel } : {}),
     ...(where.reviewerChooser ? { reviewerChooser: where.reviewerChooser } : {}),
     ...(where.reviewerModels ? { reviewerModels: where.reviewerModels } : {}),
-    ...(where.appToolCommands ? { appToolCommands: where.appToolCommands } : {}),
     ...(where.taskCommands ? { taskCommands: where.taskCommands } : {}),
     checkCi: (id) => service().checks.readForOffer(id),
     mergePullRequest: (id, guard, beforeDispatch) =>
@@ -412,6 +435,7 @@ export async function approved(
     reviewGate: (id, reviewId) => service().reviews.reviewGate(id, reviewId),
     readPull: (id, prNumber, mergeTask, place) =>
       service().merges.pullState(id, prNumber, mergeTask, place),
+    openPulls: (id) => service().openPulls(id),
     mergedStory: (id, pull) => service().merges.mergedStory(id, pull),
     openChange: (id, input) => service().publication.open(id, input),
     checkChange: (id, input) => service().checkTool.checkForCrew(id, input),
@@ -421,6 +445,7 @@ export async function approved(
     ...(where.hasRunningJobs ? { hasRunningJobs: where.hasRunningJobs } : {}),
     ...(where.mergeDecision ? { mergeDecision: where.mergeDecision } : {}),
     ...(where.copiesOf ? { copiesOf: where.copiesOf } : {}),
+    ...(where.knowledge ? { knowledge: where.knowledge } : {}),
   });
   delivery = createChangeDelivery({
     tasks: harness.tasks,

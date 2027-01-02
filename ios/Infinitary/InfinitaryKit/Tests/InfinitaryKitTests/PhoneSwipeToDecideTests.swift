@@ -105,24 +105,24 @@ import Testing
         #expect(PhoneSwipeToDecide.saved(in: defaults) == false)
     }
 
-    @Test func motionThresholdsFollowSubmittedSettings() {
-        // 40% of 320 pt = 128 pt (below 160 pt cap)
-        #expect(PhoneSwipeDecideMotion.decideDistance(cardWidth: 320) == 128)
-        // 40% of 560 pt = 224 pt -> capped at 160 pt
-        #expect(PhoneSwipeDecideMotion.decideDistance(cardWidth: 560) == 160)
+    /// INF-20912, the captain: "right now it takes too much finger movement to trigger". 30% of the card, at most 120
+    /// points, or INF-9611's flick of 800 points a second with 10% travel the same way. A 402-point-wide iPhone's card is
+    /// 370 wide, an iPad's in its column 560.
+    @Test func aThrowDecidesPastTheLineOrOnAFlick() {
+        #expect(PhoneSwipeDecideMotion.decideDistance(cardWidth: 370) == 111)
+        #expect(PhoneSwipeDecideMotion.decideDistance(cardWidth: 560) == 120)
 
-        // Past decide line decides even with zero velocity
-        #expect(PhoneSwipeDecideMotion.decides(offset: 128, velocity: 0, cardWidth: 320))
-        #expect(!PhoneSwipeDecideMotion.decides(offset: 127, velocity: 0, cardWidth: 320))
+        #expect(PhoneSwipeDecideMotion.decides(offset: 111, velocity: 0, cardWidth: 370))
+        #expect(PhoneSwipeDecideMotion.decides(offset: -120, velocity: 0, cardWidth: 560))
+        // A hesitant drag let go early, however near the line.
+        #expect(!PhoneSwipeDecideMotion.decides(offset: 110, velocity: 799, cardWidth: 370))
+        #expect(!PhoneSwipeDecideMotion.decides(offset: -119, velocity: -799, cardWidth: 560))
 
-        // Flick >= 800 pt/s in same direction with >= 10% travel decides
-        #expect(PhoneSwipeDecideMotion.decides(offset: 32, velocity: 800, cardWidth: 320))
-        // Under 10% travel does not decide even with fast flick
-        #expect(!PhoneSwipeDecideMotion.decides(offset: 31, velocity: 1200, cardWidth: 320))
-        // Opposite velocity does not decide
-        #expect(!PhoneSwipeDecideMotion.decides(offset: 40, velocity: -1000, cardWidth: 320))
-        // Cancelled drag (nil velocity) under line does not decide
-        #expect(!PhoneSwipeDecideMotion.decides(offset: 100, velocity: nil, cardWidth: 320))
+        #expect(PhoneSwipeDecideMotion.decides(offset: 37, velocity: 800, cardWidth: 370))
+        #expect(!PhoneSwipeDecideMotion.decides(offset: 36, velocity: 1200, cardWidth: 370))
+        // Thrown back toward rest, and cancelled.
+        #expect(!PhoneSwipeDecideMotion.decides(offset: 60, velocity: -1000, cardWidth: 370))
+        #expect(!PhoneSwipeDecideMotion.decides(offset: 100, velocity: nil, cardWidth: 370))
     }
 
     @Test func sidesAndStampAnglesMirrorInRightToLeftLayouts() {
@@ -257,6 +257,15 @@ import Testing
         #expect(PhoneSwipeDecision.resolve(card, side: .towardOther, state: PhoneSwipeCardState()) == .putAside)
     }
 
+    /// Intent (docs/card-authoring.md, "What you left on a card that ended"): what the captain left unsent goes only when they
+    /// send it or press Close, so no throw closes the card over it.
+    @Test func anEndedCardHoldingUnsentAnswersTakesNoThrow() throws {
+        let card = try makeCard(actions: [], noteDoneLabel: "Close")
+        let unsent = PhoneSwipeCardState(unsentAnswers: true)
+        #expect(PhoneSwipeDecision.resolve(card, side: .towardMain, state: unsent) == .resist(.takesATap))
+        #expect(PhoneSwipeDecision.resolve(card, side: .towardOther, state: unsent) == .resist(.takesATap))
+    }
+
     /// INF-14163: a live note's Done or Got it takes no press until the card's body is revealed at its drawn height, so a
     /// throw toward it resists until then; the minus reads nothing from the body, so a throw away still puts it aside.
     @Test func undrawnNoteResistsItsButtonAndStillPutsAside() throws {
@@ -310,6 +319,34 @@ import Testing
 
         #expect(PhoneSwipeDecision.resolve(card, side: .towardMain, state: PhoneSwipeCardState()) == .resist(.onComputer))
         #expect(PhoneSwipeDecision.resolve(card, side: .towardOther, state: PhoneSwipeCardState()) == .pressAction(notNow))
+    }
+
+    /// The captain's answer on the phone browser's plan, "Ask for Face ID, a fingerprint or the passcode each time": the
+    /// press takes a page, so only its own button presses it, never a throw.
+    @Test func aThrowNeverOpensTheTasksBrowser() throws {
+        let waiting = action("later", label: "Leave waiting", declines: true)
+        let open = action("open", label: "Open browser and sign in", default: true,
+                          effect: .object(["kind": .string("open"), "target": .string("browser")]))
+        #expect(PhoneSwipeDecision.resolve(try makeCard(actions: [waiting, open]), side: .towardMain, state: PhoneSwipeCardState()) == .resist(.takesATap))
+
+        let approve = action("ok", label: "Approve", default: true)
+        let beside = action("open", label: "Open browser", effect: .object(["kind": .string("open"), "target": .string("browser")]))
+        let thrown = PhoneSwipeDecision.resolve(try makeCard(actions: [beside, approve]), side: .towardOther, state: PhoneSwipeCardState())
+        #expect(thrown != .pressAction(beside))
+    }
+
+    /// An account's Sign in opens this phone's own sheet and answers nothing yet, so it is neither the computer's nor a throw's.
+    @Test func aThrowNeverSignsASubscriptionIn() throws {
+        let notNow = action("later", label: "Not now", declines: true)
+        for effect: [String: PhoneJSON] in [
+            ["kind": .string("host"), "op": .string("restore-account"), "arg": .string("acct-1")],
+            ["kind": .string("open"), "target": .string("subscriptions")],
+        ] {
+            let signIn = action("sign-in", label: "Sign in", default: true, effect: .object(effect))
+            let lapsed = try makeCard(author: "host", actions: [notNow, signIn])
+            #expect(!PhoneSwipeDecision.onMac(signIn, on: lapsed))
+            #expect(PhoneSwipeDecision.resolve(lapsed, side: .towardMain, state: PhoneSwipeCardState()) == .resist(.takesATap))
+        }
     }
 
     @Test func menuPlacesDangerFirstThenMiddleThenNo() throws {
@@ -498,10 +535,12 @@ import Testing
     @Test func formalRule2HeldChoiceAtMostOnceAndCancellationBoundedCheck() {
         enum Event: CaseIterable {
             case holdNew
+            case holdSame
             case undo
             case timerCurrent
             case timerStale
             case flush
+            case stripRewritten
             case cardChanged
             case cardClosed
             case connectionLost
@@ -540,13 +579,20 @@ import Testing
                 let effect: PhoneSwipeHold<String>.Effect
                 switch event {
                 case .holdNew:
-                    let v = PhoneSwipeCardVersion(cardID: "c-\(cardNum)", offerID: "o-1", body: "b-1")
+                    let v = PhoneSwipeCardVersion(cardID: "c-\(cardNum)", offerID: "o-1", face: "o-1")
                     cardNum += 1
                     let res = m.hold(version: v, label: "Merge", payload: v.cardID)
                     oldToken = curToken
                     curToken = res.token
                     t[res.token] = Tracker()
                     effect = res.effect
+                case .holdSame:
+                    // A second press on the card whose choice waits: nothing goes, and the first keeps its place and its time.
+                    if let held = m.current {
+                        let again = PhoneSwipeCardVersion(cardID: held.version.cardID, offerID: "o-1", face: "o-1")
+                        effect = m.hold(version: again, label: "Hold", payload: "second").effect
+                        #expect(m.current == held && effect == .none, "A second press on the waiting card must change nothing")
+                    } else { effect = .none }
                 case .undo:
                     if let active = m.current?.token { t[active]?.undone = true }
                     effect = m.undo()
@@ -554,12 +600,18 @@ import Testing
                     effect = curToken.map { m.timerFired(token: $0) } ?? .none
                 case .timerStale:
                     effect = oldToken.map { m.timerFired(token: $0) } ?? .none
+                    #expect(m.current == machine.current && effect == .none, "An older choice's timer must change nothing")
                 case .flush:
                     effect = m.flush()
+                case .stripRewritten:
+                    // The same card read again, as after the computer rewrote only its fact strip.
+                    let held = m.current
+                    effect = m.stackChanged(held.map { [$0.version] } ?? [])
+                    #expect(m.current == held, "A strip rewrite must leave the held choice held")
                 case .cardChanged:
                     if let held = m.current {
                         t[held.token]?.invalidated = true
-                        let mutated = PhoneSwipeCardVersion(cardID: held.version.cardID, offerID: "o-2", body: "b-changed")
+                        let mutated = PhoneSwipeCardVersion(cardID: held.version.cardID, offerID: "o-2", face: "o-2")
                         effect = m.stackChanged([mutated])
                     } else {
                         effect = m.stackChanged([])
@@ -571,6 +623,14 @@ import Testing
                     if let held = m.current { t[held.token]?.lostConnection = true }
                     effect = m.reachChanged(canChange: false)
                 }
+
+                // A choice leaves the hold only by one ending, and an ending names the choice that left.
+                let ended: UInt64? = switch effect {
+                case .none: nil
+                case .send(let entry), .undone(let entry), .dropped(let entry, _): entry.token
+                }
+                let left = machine.current.flatMap { m.current?.token == $0.token ? nil : $0.token }
+                #expect(ended == left, "\(event) must end the choice it takes from the hold, and no other")
 
                 if case .send(let entry) = effect {
                     t[entry.token]?.sentCount += 1
@@ -593,7 +653,67 @@ import Testing
         }
 
         explore(depth: 0, machine: PhoneSwipeHold<String>(), trackers: [:], lastToken: nil, staleToken: nil, nextCardNum: 1)
-        // 8^5 = 32,768 complete event sequences of length 5 checked exhaustively
-        #expect(sequencesChecked == 32_768)
+        // 10^5 = 100,000 complete event sequences of length 5 checked exhaustively
+        #expect(sequencesChecked == 100_000)
+    }
+
+    /// `Fixtures/PhoneCardStrip.json`: one merge card as the computer's own card service and strip code wrote it, before
+    /// and after a minute's strip rewrite and after its author's revision.
+    private static func stripCard(_ name: String) throws -> PhoneJSON {
+        let url = try #require(Bundle.module.url(forResource: "PhoneCardStrip", withExtension: "json", subdirectory: "Fixtures"))
+        return try PhoneJSON.read(JSONSerialization.jsonObject(with: Data(contentsOf: url)))[name]
+    }
+
+    /// The captain: "the first time i swiped it, it came back by itself after a few seconds. and i had to swipe again".
+    @Test func aHeldChoiceGoesWhenOnlyTheChecksLineWasRewritten() throws {
+        let before = try PhoneCard(Self.stripCard("before")), after = try PhoneCard(Self.stripCard("stripRewritten"))
+        #expect(before.body != after.body)
+        var hold = PhoneSwipeHold<String>()
+        let (token, _) = hold.hold(version: PhoneSwipeCardVersion(before), label: "Merge", payload: "merge")
+        #expect(hold.stackChanged([PhoneSwipeCardVersion(after)]) == .none)
+        guard case .send(let entry) = hold.timerFired(token: token) else {
+            Issue.record("The held choice was not sent")
+            return
+        }
+        #expect(entry.payload == "merge")
+
+        var revised = PhoneSwipeHold<String>()
+        _ = revised.hold(version: PhoneSwipeCardVersion(before), label: "Merge", payload: "merge")
+        guard case .dropped = try revised.stackChanged([PhoneSwipeCardVersion(PhoneCard(Self.stripCard("revised")))]) else {
+            Issue.record("The author's revision must drop the held choice")
+            return
+        }
+    }
+
+    /// Formal verification, bounded check: a held choice is kept exactly when nothing but the checks line changed. Every
+    /// combination of a rewritten strip, a new offer, the author's story joining, and a changed lifecycle, current update
+    /// and buttons, on the recorded card with and without an offer: 2^6 x 2 = 128 cases. Without an offer the offer cannot
+    /// change and the body is the face, so there a rewritten strip is a changed card.
+    @Test func onlyTheChecksLineLeavesACardUnchanged() throws {
+        let before = try Self.stripCard("before"), rewritten = try Self.stripCard("stripRewritten")
+        var cases = 0
+        for hasOffer in [true, false] {
+            func card(_ changed: Int) throws -> PhoneCard {
+                guard case .object(var fields) = before else { throw CocoaError(.coderInvalidValue) }
+                if changed & 1 != 0 { fields["body"] = rewritten["body"] }
+                if !hasOffer { fields["offerId"] = nil } else if changed & 2 != 0 { fields["offerId"] = .string("another-offer") }
+                if changed & 4 != 0 { fields["theirs"] = .object(["story": .string("0f3c")]) }
+                if changed & 8 != 0 { fields["lifecycleId"] = .string("another-lifecycle") }
+                if changed & 16 != 0 { fields["currentUpdateId"] = .string("another-update") }
+                if changed & 32 != 0 { fields["actions"] = .array(Array(before["actions"].list.dropFirst())) }
+                return try PhoneCard(.object(fields))
+            }
+            for changed in 0..<64 {
+                cases += 1
+                var hold = PhoneSwipeHold<String>()
+                let (token, _) = hold.hold(version: PhoneSwipeCardVersion(try card(0)), label: "Merge", payload: "merge")
+                _ = hold.stackChanged([PhoneSwipeCardVersion(try card(changed))])
+                let effect = hold.timerFired(token: token)
+                let kept = hasOffer ? changed & ~1 == 0 : changed & ~2 == 0
+                if case .send = effect { #expect(kept, "sent after change \(changed), offer \(hasOffer)") }
+                else { #expect(!kept, "dropped after change \(changed), offer \(hasOffer)") }
+            }
+        }
+        #expect(cases == 128)
     }
 }
